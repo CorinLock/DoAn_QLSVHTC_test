@@ -14,7 +14,7 @@ int main() {
     // 1. Đọc dữ liệu từ file khi khởi động chương trình
     docFileMonHoc(dsmh);
     docFileLop(dslop);
-    docFileLTC(dsltc);
+    docFileLTC(dsltc, &dslop);
 
     // 2. Khởi chạy giao diện Menu điều khiển
     xuLyMenu(dsmh, dslop, dsltc);

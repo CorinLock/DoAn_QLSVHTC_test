@@ -132,8 +132,63 @@ inline bool kiemTraDiemHopLe(float diem) {
 }
 
 // ========================================================
-// 2. NHÓM THUẬT TOÁN: MÔN HỌC (CÂY NHỊ PHÂN TÌM KIẾM - BST)
+// 2. NHÓM THUẬT TOÁN: MÔN HỌC (CÂY NHỊ PHÂN CÂN BẰNG - AVL)
 // ========================================================
+
+inline int layChieuCaoNodeMH(treeMH t) {
+    return (t == NULL) ? 0 : t->height;
+}
+
+inline int layHeSoCanBangMH(treeMH t) {
+    return (t == NULL) ? 0 : (layChieuCaoNodeMH(t->left) - layChieuCaoNodeMH(t->right));
+}
+
+inline void capNhatChieuCaoMH(treeMH t) {
+    if (t == NULL) return;
+    int hl = layChieuCaoNodeMH(t->left);
+    int hr = layChieuCaoNodeMH(t->right);
+    t->height = 1 + (hl > hr ? hl : hr);
+}
+
+inline treeMH xoayPhaiMH(treeMH y) {
+    treeMH x = y->left;
+    treeMH T2 = x->right;
+    x->right = y;
+    y->left = T2;
+    capNhatChieuCaoMH(y);
+    capNhatChieuCaoMH(x);
+    return x;
+}
+
+inline treeMH xoayTraiMH(treeMH x) {
+    treeMH y = x->right;
+    treeMH T2 = y->left;
+    y->left = x;
+    x->right = T2;
+    capNhatChieuCaoMH(x);
+    capNhatChieuCaoMH(y);
+    return y;
+}
+
+inline treeMH canBangNodeMH(treeMH node) {
+    if (node == NULL) return NULL;
+    capNhatChieuCaoMH(node);
+    int bf = layHeSoCanBangMH(node);
+
+    if (bf > 1) {
+        if (layHeSoCanBangMH(node->left) < 0) {
+            node->left = xoayTraiMH(node->left);
+        }
+        return xoayPhaiMH(node);
+    }
+    if (bf < -1) {
+        if (layHeSoCanBangMH(node->right) > 0) {
+            node->right = xoayPhaiMH(node->right);
+        }
+        return xoayTraiMH(node);
+    }
+    return node;
+}
 
 // Tìm kiếm node môn học theo mã môn học
 inline treeMH timKiemMonHoc(treeMH t, const string &maMH) {
@@ -148,54 +203,58 @@ inline bool kiemTraMAMH(treeMH t, const string &maMH) {
     return (timKiemMonHoc(t, maMH) != NULL);
 }
 
-// Chèn môn học mới vào cây BST. Trả về true nếu thành công, false nếu trùng mã
+// Chèn môn học mới vào cây AVL. Trả về true nếu thành công, false nếu trùng mã
 inline bool insertMH(treeMH &t, const Monhoc &mh) {
     if (t == NULL) {
         t = new nodeMH;
         t->mh = mh;
         t->left = NULL;
         t->right = NULL;
+        t->height = 1;
         return true;
     }
+    bool ok = false;
     if (mh.MAMH < t->mh.MAMH) {
-        return insertMH(t->left, mh);
+        ok = insertMH(t->left, mh);
     } else if (mh.MAMH > t->mh.MAMH) {
-        return insertMH(t->right, mh);
-    }
-    return false; // Trùng mã môn học
-}
-
-// Tìm node thế mạng (node trái nhất của cây con bên phải)
-inline void timNodeTheMang(treeMH &p, treeMH &q) {
-    if (q->left != NULL) {
-        timNodeTheMang(p, q->left);
+        ok = insertMH(t->right, mh);
     } else {
-        p->mh = q->mh;
-        p = q;
-        q = q->right;
+        return false; // Trùng mã môn học
     }
+    if (ok) {
+        t = canBangNodeMH(t);
+    }
+    return ok;
 }
 
-// Xóa môn học khỏi cây BST. Trả về true nếu xóa thành công, false nếu không tìm thấy
+// Xóa môn học khỏi cây AVL. Trả về true nếu xóa thành công, false nếu không tìm thấy
 inline bool xoaNodeMonHoc(treeMH &t, const string &maMH) {
     if (t == NULL) return false;
 
+    bool ok = false;
     if (maMH < t->mh.MAMH) {
-        return xoaNodeMonHoc(t->left, maMH);
+        ok = xoaNodeMonHoc(t->left, maMH);
     } else if (maMH > t->mh.MAMH) {
-        return xoaNodeMonHoc(t->right, maMH);
+        ok = xoaNodeMonHoc(t->right, maMH);
     } else {
-        treeMH p = t;
-        if (t->left == NULL) {
-            t = t->right;
-        } else if (t->right == NULL) {
-            t = t->left;
+        ok = true;
+        if (t->left == NULL || t->right == NULL) {
+            treeMH p = t;
+            t = (t->left != NULL) ? t->left : t->right;
+            delete p;
         } else {
-            timNodeTheMang(p, t->right);
+            treeMH temp = t->right;
+            while (temp->left != NULL) {
+                temp = temp->left;
+            }
+            t->mh = temp->mh;
+            xoaNodeMonHoc(t->right, temp->mh.MAMH);
         }
-        delete p;
-        return true;
     }
+    if (ok && t != NULL) {
+        t = canBangNodeMH(t);
+    }
+    return ok;
 }
 
 // Đếm tổng số môn học hiện có trên cây
@@ -290,6 +349,7 @@ inline int themLop(DS_LOP &dslop, const Lop &lopMoi) {
     if (timKiemLop(dslop, lopMoi.MALOP) != -1) return 0;
     dslop.nodes[dslop.n] = lopMoi;
     dslop.nodes[dslop.n].dssv = NULL;
+    dslop.nodes[dslop.n].soSV = 0;
     dslop.n++;
     return 1;
 }
@@ -302,7 +362,7 @@ inline bool insertLop(DS_LOP &dslop, const Lop &lopMoi) {
 // Kiểm tra lớp tại vị trí index có sinh viên nào hay không
 inline bool lopCoSinhVien(DS_LOP &dslop, int index) {
     if (index < 0 || index >= dslop.n) return false;
-    return (dslop.nodes[index].dssv != NULL);
+    return (dslop.nodes[index].soSV > 0);
 }
 
 // Xóa lớp tại vị trí index và dồn mảng
@@ -364,37 +424,26 @@ inline void sapXepSinhVien(PTRSV &First) {
     }
 }
 
-// Chèn sinh viên vào danh sách liên kết theo thứ tự tăng dần theo Tên (nếu trùng Tên thì theo Họ) - Chuẩn câu c
-inline void insertSinhVien(PTRSV &First, const Sinhvien &sv) {
+// Chèn sinh viên vào danh sách liên kết của lớp (tăng dần Tên, Họ) và cập nhật soSV
+inline void insertSinhVien(Lop &lop, const Sinhvien &sv) {
     PTRSV p = new nodeSV;
     p->sv = sv;
     p->next = NULL;
 
-    // Nếu danh sách rỗng hoặc sv mới đứng trước First
-    if (First == NULL || canDoiCho(First->sv, sv)) {
-        p->next = First;
-        First = p;
+    if (lop.dssv == NULL || canDoiCho(lop.dssv->sv, sv)) {
+        p->next = lop.dssv;
+        lop.dssv = p;
+        lop.soSV++;
         return;
     }
 
-    // Tìm vị trí chèn thích hợp
-    PTRSV current = First;
+    PTRSV current = lop.dssv;
     while (current->next != NULL && !canDoiCho(current->next->sv, sv)) {
         current = current->next;
     }
     p->next = current->next;
     current->next = p;
-}
-
-// Đếm số lượng sinh viên trong danh sách liên kết
-inline int demSinhVienTheoLop(PTRSV First) {
-    int total = 0;
-    PTRSV p = First;
-    while (p != NULL) {
-        total++;
-        p = p->next;
-    }
-    return total;
+    lop.soSV++;
 }
 
 // Đổ danh sách sinh viên từ DSLK ra mảng tạm
@@ -416,9 +465,9 @@ inline PTRSV timKiemSinhVienTrongLop(PTRSV First, const string &maSV) {
     return p;
 }
 
-// Xóa sinh viên khỏi DSLK của một lớp theo mã sinh viên
-inline bool xoaSinhVienKhoiLop(PTRSV &First, const string &maSV) {
-    PTRSV pXoa = First;
+// Xóa sinh viên khỏi DSLK của một lớp theo mã sinh viên và cập nhật soSV
+inline bool xoaSinhVienKhoiLop(Lop &lop, const string &maSV) {
+    PTRSV pXoa = lop.dssv;
     PTRSV truoc = NULL;
     while (pXoa != NULL && pXoa->sv.MASV != maSV) {
         truoc = pXoa;
@@ -426,11 +475,12 @@ inline bool xoaSinhVienKhoiLop(PTRSV &First, const string &maSV) {
     }
     if (pXoa == NULL) return false;
     if (truoc == NULL) {
-        First = pXoa->next;
+        lop.dssv = pXoa->next;
     } else {
         truoc->next = pXoa->next;
     }
     delete pXoa;
+    if (lop.soSV > 0) lop.soSV--;
     return true;
 }
 
@@ -443,18 +493,27 @@ inline bool insertLTC(DS_LTC &dsltc, const Loptinchi &ltc) {
     if (dsltc.n >= MAXLTC) return false;
     dsltc.nodes[dsltc.n] = new Loptinchi;
     *dsltc.nodes[dsltc.n] = ltc;
+    if (dsltc.nodes[dsltc.n]->dssvdk == NULL) dsltc.nodes[dsltc.n]->soSVDK = 0;
+    if (dsltc.nodes[dsltc.n]->MALOPTC >= dsltc.nextMaLTC) {
+        dsltc.nextMaLTC = dsltc.nodes[dsltc.n]->MALOPTC + 1;
+    }
     dsltc.n++;
     return true;
 }
 
-// Tìm vị trí LTC đang hoạt động (chưa hủy) theo MALOPTC. Trả về index hoặc -1
-inline int timKiemLTC(DS_LTC &dsltc, int maLTC) {
+// Tìm vị trí LTC theo MALOPTC. Mặc định chỉ tìm lớp chưa hủy (trừ khi baoGomDaHuy = true)
+inline int timKiemLTC(DS_LTC &dsltc, int maLTC, bool baoGomDaHuy = false) {
     for (int i = 0; i < dsltc.n; i++) {
-        if (dsltc.nodes[i] != NULL && dsltc.nodes[i]->MALOPTC == maLTC && !dsltc.nodes[i]->HUYLOP) {
+        if (dsltc.nodes[i] != NULL && dsltc.nodes[i]->MALOPTC == maLTC && (baoGomDaHuy || !dsltc.nodes[i]->HUYLOP)) {
             return i;
         }
     }
     return -1;
+}
+
+// Kiểm tra LTC còn đang hoạt động (chưa hủy và đang mở đăng ký trong kỳ)
+inline bool ltcDangMoDangKy(const Loptinchi* ltc) {
+    return (ltc != NULL && !ltc->HUYLOP && ltc->dangMo);
 }
 
 // Kiểm tra mã LTC đã từng tồn tại trong hệ thống hay chưa (bao gồm cả lớp đã hủy)
@@ -467,42 +526,38 @@ inline bool kiemTraTrungMaLTC(DS_LTC &dsltc, int maLTC) {
     return false;
 }
 
-// Đếm số lớp tín chỉ đang hoạt động (chưa hủy)
-inline int demLTCHoatDong(DS_LTC &dsltc) {
+// Đếm số lớp tín chỉ đang hoạt động (chưa hủy và đang mở đăng ký), tùy chọn lọc theo Niên khóa & Học kỳ
+inline int demLTCHoatDong(DS_LTC &dsltc, const string &nienKhoa = "", int hocKy = 0) {
     int count = 0;
     for (int i = 0; i < dsltc.n; i++) {
-        if (dsltc.nodes[i] != NULL && !dsltc.nodes[i]->HUYLOP) {
-            count++;
+        if (ltcDangMoDangKy(dsltc.nodes[i])) {
+            bool hopLeNK = nienKhoa.empty() || (dsltc.nodes[i]->NIENKHOA == nienKhoa);
+            bool hopLeHK = (hocKy <= 0) || (dsltc.nodes[i]->HOCKY == hocKy);
+            if (hopLeNK && hopLeHK) count++;
         }
     }
     return count;
 }
 
-// Trích xuất các lớp tín chỉ đang hoạt động ra mảng con trỏ phục vụ hiển thị
-inline void layDanhSachLTCHoatDong(DS_LTC &dsltc, Loptinchi* arrLTC[]) {
+// Trích xuất các lớp tín chỉ đang hoạt động (đang mở & chưa hủy) ra mảng con trỏ
+inline void layDanhSachLTCHoatDong(DS_LTC &dsltc, Loptinchi* arrLTC[], const string &nienKhoa = "", int hocKy = 0) {
     int idx = 0;
     for (int i = 0; i < dsltc.n; i++) {
-        if (dsltc.nodes[i] != NULL && !dsltc.nodes[i]->HUYLOP) {
-            arrLTC[idx++] = dsltc.nodes[i];
+        if (ltcDangMoDangKy(dsltc.nodes[i])) {
+            bool hopLeNK = nienKhoa.empty() || (dsltc.nodes[i]->NIENKHOA == nienKhoa);
+            bool hopLeHK = (hocKy <= 0) || (dsltc.nodes[i]->HOCKY == hocKy);
+            if (hopLeNK && hopLeHK) arrLTC[idx++] = dsltc.nodes[i];
         }
     }
 }
 
-// Chèn một lượt đăng ký vào đầu danh sách dssvdk
-inline void insertDangKy(PTRDK &First, const Dangky &dk) {
+// Chèn một lượt đăng ký vào đầu danh sách dssvdk và cập nhật soSVDK
+inline void insertDangKy(Loptinchi &ltc, const Dangky &dk) {
     PTRDK p = new nodeDK;
     p->dk = dk;
-    p->next = First;
-    First = p;
-}
-
-// Đếm số sinh viên đã đăng ký vào một lớp tín chỉ (chỉ tính sinh viên chưa hủy)
-inline int demSinhVienDangKy(PTRDK First) {
-    int count = 0;
-    for (PTRDK p = First; p != NULL; p = p->next) {
-        if (!p->dk.HUYDK) count++;
-    }
-    return count;
+    p->next = ltc.dssvdk;
+    ltc.dssvdk = p;
+    if (!dk.HUYDK) ltc.soSVDK++;
 }
 
 // Kiểm tra sinh viên đã đăng ký LTC hay chưa (chỉ xét lượt đăng ký đang có hiệu lực)
@@ -513,24 +568,60 @@ inline bool kiemTraSinhVienDaDangKyLTC(PTRDK First, const string &maSV) {
     return false;
 }
 
+// Giải phóng danh sách liên kết đơn Đăng ký trong 1 Lớp tín chỉ
+inline void giaiPhongDSDK(PTRDK &First) {
+    while (First != NULL) {
+        PTRDK temp = First;
+        First = First->next;
+        delete temp;
+    }
+}
+
+// Kiểm tra LTC có thuộc (nienKhoa, hocKy) và bị thiếu SV tối thiểu hay không
+inline bool ltcThieuSVTheoKy(const Loptinchi* ltc, const string &nienKhoa, int hocKy) {
+    if (ltc == NULL || ltc->HUYLOP) return false;
+    bool hopLeNK = nienKhoa.empty() || (ltc->NIENKHOA == nienKhoa);
+    bool hopLeHK = (hocKy <= 0) || (ltc->HOCKY == hocKy);
+    return hopLeNK && hopLeHK && (ltc->soSVDK < ltc->SOSVMIN);
+}
+
+// Đếm số LTC đủ điều kiện tự động hủy theo Niên khóa & Học kỳ (soSVDK < SOSVMIN)
+inline int demLTCDuDieuKienHuy(DS_LTC &dsltc, const string &nienKhoa = "", int hocKy = 0) {
+    int count = 0;
+    for (int i = 0; i < dsltc.n; i++) {
+        if (ltcThieuSVTheoKy(dsltc.nodes[i], nienKhoa, hocKy)) count++;
+    }
+    return count;
+}
+
 // Tự động hủy các LTC có số SV đăng ký < SOSVMIN trong 1 niên khóa, học kỳ (Mục h của Đề bài)
 // Trả về số lớp đã bị hủy
 inline int tuDongHuyLopTinChi(DS_LTC &dsltc, const string &nienKhoa = "", int hocKy = 0) {
     int soLopBiHuy = 0;
     for (int i = 0; i < dsltc.n; i++) {
-        if (dsltc.nodes[i] != NULL && !dsltc.nodes[i]->HUYLOP) {
-            bool hopLeNK = nienKhoa.empty() || (dsltc.nodes[i]->NIENKHOA == nienKhoa);
-            bool hopLeHK = (hocKy <= 0) || (dsltc.nodes[i]->HOCKY == hocKy);
-            if (hopLeNK && hopLeHK) {
-                int soSV = demSinhVienDangKy(dsltc.nodes[i]->dssvdk);
-                if (soSV < dsltc.nodes[i]->SOSVMIN) {
-                    dsltc.nodes[i]->HUYLOP = true;
-                    soLopBiHuy++;
-                }
-            }
+        if (ltcThieuSVTheoKy(dsltc.nodes[i], nienKhoa, hocKy)) {
+            dsltc.nodes[i]->HUYLOP = true;
+            dsltc.nodes[i]->dangMo = false;
+            soLopBiHuy++;
         }
     }
     return soLopBiHuy;
+}
+
+// Xóa hẳn 1 LTC khỏi mảng con trỏ DS_LTC (Câu a):
+// Trả về: 1 nếu xóa thành công, 0 nếu không tìm thấy, -1 nếu lớp đang có SV đăng ký không thể xóa
+inline int xoaLTC(DS_LTC &dsltc, int maLTC) {
+    int idx = timKiemLTC(dsltc, maLTC, true);
+    if (idx == -1) return 0;
+    if (dsltc.nodes[idx]->soSVDK > 0) return -1;
+    giaiPhongDSDK(dsltc.nodes[idx]->dssvdk);
+    delete dsltc.nodes[idx];
+    for (int i = idx; i < dsltc.n - 1; i++) {
+        dsltc.nodes[i] = dsltc.nodes[i + 1];
+    }
+    dsltc.nodes[dsltc.n - 1] = NULL;
+    dsltc.n--;
+    return 1;
 }
 
 // Hủy một LTC:
@@ -538,8 +629,9 @@ inline int tuDongHuyLopTinChi(DS_LTC &dsltc, const string &nienKhoa = "", int ho
 inline int huyLopTinChi(DS_LTC &dsltc, int maLTC) {
     int idx = timKiemLTC(dsltc, maLTC);
     if (idx == -1) return 0;
-    if (demSinhVienDangKy(dsltc.nodes[idx]->dssvdk) > 0) return -1;
+    if (dsltc.nodes[idx]->soSVDK > 0) return -1;
     dsltc.nodes[idx]->HUYLOP = true;
+    dsltc.nodes[idx]->dangMo = false;
     return 1;
 }
 
@@ -554,42 +646,82 @@ inline PTRDK timKiemDangKy(PTRDK First, const string &maSV) {
 }
 
 // Đăng ký một sinh viên vào LTC:
-// Trả về: 1 (thành công), 0 (LTC không tồn tại / đã hủy), -1 (đã đăng ký), -2 (lớp đã đủ số lượng)
-inline int dangKyLTC(DS_LTC &dsltc, int maLTC, const string &maSV) {
+// Trả về: 1 (thành công), 0 (LTC không tồn tại / đã hủy), -1 (đã đăng ký), -2 (đã đầy), -3 (LTC đã ngừng mở), -4 (trùng môn cùng kỳ)
+inline int dangKyLTC(DS_LTC &dsltc, int maLTC, const string &maSV, const string &maLop = "") {
     int idx = timKiemLTC(dsltc, maLTC);
     if (idx == -1) return 0;
+    if (!dsltc.nodes[idx]->dangMo) return -3;
 
     PTRDK p = timKiemDangKy(dsltc.nodes[idx]->dssvdk, maSV);
     if (p != NULL && !p->dk.HUYDK) return -1; // Đang đăng ký rồi
 
-    int count = demSinhVienDangKy(dsltc.nodes[idx]->dssvdk);
+    // Chặn đăng ký 2 nhóm khác nhau của cùng 1 môn trong cùng Niên khóa & Học kỳ (vẫn cho học lại ở kỳ khác)
+    const Loptinchi* target = dsltc.nodes[idx];
+    for (int i = 0; i < dsltc.n; i++) {
+        if (i != idx && dsltc.nodes[i] != NULL && !dsltc.nodes[i]->HUYLOP &&
+            dsltc.nodes[i]->MAMH == target->MAMH &&
+            dsltc.nodes[i]->NIENKHOA == target->NIENKHOA &&
+            dsltc.nodes[i]->HOCKY == target->HOCKY &&
+            kiemTraSinhVienDaDangKyLTC(dsltc.nodes[i]->dssvdk, maSV)) {
+            return -4;
+        }
+    }
+
+    int count = dsltc.nodes[idx]->soSVDK;
     if (count >= dsltc.nodes[idx]->SOSVMAX) return -2;
 
     if (p != NULL) {
         // Sinh viên đã từng đăng ký và đã hủy, nay đăng ký lại
         p->dk.HUYDK = false;
+        if (p->dk.MALOP.empty() && !maLop.empty()) p->dk.MALOP = maLop;
+        dsltc.nodes[idx]->soSVDK++;
         return 1;
     }
 
     Dangky dkMoi;
     dkMoi.MASV = maSV;
-    dkMoi.DIEM = 0;
+    dkMoi.DIEM = -1.0f; // Chưa có điểm
     dkMoi.HUYDK = false;
-    insertDangKy(dsltc.nodes[idx]->dssvdk, dkMoi);
+    dkMoi.MALOP = maLop;
+    insertDangKy(*dsltc.nodes[idx], dkMoi);
     return 1;
 }
 
 // Hủy đăng ký của một sinh viên khỏi LTC (đánh dấu HUYDK = true theo chuẩn đề bài):
-// Trả về: 1 (thành công), 0 (LTC không tồn tại), -1 (sinh viên chưa đăng ký hoặc đã hủy)
+// Trả về: 1 (thành công), 0 (LTC không tồn tại), -1 (chưa đăng ký hoặc đã hủy), -2 (LTC đã ngừng mở), -3 (SV đã có điểm)
 inline int huyDangKyLTC(DS_LTC &dsltc, int maLTC, const string &maSV) {
     int idx = timKiemLTC(dsltc, maLTC);
     if (idx == -1) return 0;
 
     PTRDK p = timKiemDangKy(dsltc.nodes[idx]->dssvdk, maSV);
     if (p == NULL || p->dk.HUYDK) return -1;
+    if (!dsltc.nodes[idx]->dangMo) return -2;
+    if (p->dk.DIEM >= 0) return -3;
 
     p->dk.HUYDK = true;
+    if (dsltc.nodes[idx]->soSVDK > 0) dsltc.nodes[idx]->soSVDK--;
     return 1;
+}
+
+// Tính số môn và tổng số tín chỉ sinh viên đã đăng ký hợp lệ trong (nienKhoa, hocKy)
+inline void tinhTongTinChiDangKyTheoKy(DS_LTC &dsltc, treeMH dsmh, const string &maSV,
+                                       const string &nienKhoa, int hocKy,
+                                       int &soMonDK, int &tongTC) {
+    soMonDK = 0;
+    tongTC = 0;
+    for (int i = 0; i < dsltc.n; i++) {
+        if (dsltc.nodes[i] != NULL && !dsltc.nodes[i]->HUYLOP) {
+            bool hopLeNK = nienKhoa.empty() || (dsltc.nodes[i]->NIENKHOA == nienKhoa);
+            bool hopLeHK = (hocKy <= 0) || (dsltc.nodes[i]->HOCKY == hocKy);
+            if (hopLeNK && hopLeHK && kiemTraSinhVienDaDangKyLTC(dsltc.nodes[i]->dssvdk, maSV)) {
+                soMonDK++;
+                treeMH nodeMH = timKiemMonHoc(dsmh, dsltc.nodes[i]->MAMH);
+                if (nodeMH != NULL) {
+                    tongTC += nodeMH->mh.STC_LT + nodeMH->mh.STC_TH;
+                }
+            }
+        }
+    }
 }
 
 // Đổ danh sách đăng ký của một LTC ra mảng tạm
@@ -670,7 +802,7 @@ inline float layDiemMonHoc(const string &maSV, const string &maMH, DS_LTC &dsltc
     return maxDiem;
 }
 
-// Lấy danh sách kết quả học tập và tính GPA của một sinh viên
+// Lấy danh sách kết quả học tập và tính GPA của một sinh viên (chỉ tính môn đã có điểm >= 0, học lại lấy điểm cao nhất)
 inline void tinhBangDiemCaNhan(const string &maSV, DS_LTC &dsltc, treeMH dsmh,
                               KetQuaHocTap arrKQ[], int &soMon, float &gpa, int &tongTC) {
     soMon = 0;
@@ -680,7 +812,7 @@ inline void tinhBangDiemCaNhan(const string &maSV, DS_LTC &dsltc, treeMH dsmh,
     for (int i = 0; i < dsltc.n; i++) {
         if (dsltc.nodes[i] != NULL && !dsltc.nodes[i]->HUYLOP) {
             for (PTRDK p = dsltc.nodes[i]->dssvdk; p != NULL; p = p->next) {
-                if (p->dk.MASV == maSV && !p->dk.HUYDK) {
+                if (p->dk.MASV == maSV && !p->dk.HUYDK && p->dk.DIEM >= 0) {
                     treeMH nodeMH = timKiemMonHoc(dsmh, dsltc.nodes[i]->MAMH);
                     if (nodeMH != NULL) {
                         // Kiểm tra môn này đã có trong mảng chưa (xử lý học lại)
@@ -707,12 +839,32 @@ inline void tinhBangDiemCaNhan(const string &maSV, DS_LTC &dsltc, treeMH dsmh,
         }
     }
 
-    // Tính GPA
+    // Tính GPA (chỉ các môn đã có điểm >= 0)
     for (int i = 0; i < soMon; i++) {
-        tongDiem += arrKQ[i].DIEM * arrKQ[i].STC;
-        tongTC += arrKQ[i].STC;
+        if (arrKQ[i].DIEM >= 0) {
+            tongDiem += arrKQ[i].DIEM * arrKQ[i].STC;
+            tongTC += arrKQ[i].STC;
+        }
     }
     gpa = (tongTC == 0) ? 0 : (tongDiem / tongTC);
+}
+
+// Kiểm tra có ít nhất 1 sinh viên trong lớp tham gia (đăng ký hợp lệ) môn học này hay không
+inline bool lopCoSinhVienThamGiaMon(const Lop &lop, const string &maMH, DS_LTC &dsltc) {
+    for (int i = 0; i < dsltc.n; i++) {
+        if (dsltc.nodes[i] != NULL && !dsltc.nodes[i]->HUYLOP && dsltc.nodes[i]->MAMH == maMH) {
+            for (PTRDK p = dsltc.nodes[i]->dssvdk; p != NULL; p = p->next) {
+                if (!p->dk.HUYDK) {
+                    if (!p->dk.MALOP.empty()) {
+                        if (p->dk.MALOP == lop.MALOP) return true;
+                    } else if (timKiemSinhVienTrongLop(lop.dssv, p->dk.MASV) != NULL) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    return false;
 }
 
 // Tìm kiếm Lớp Tín Chỉ theo đúng 4 tham số: Niên khóa, Học kỳ, Mã môn học, Nhóm (Mục i, j)
@@ -730,16 +882,28 @@ inline int timKiemLTCTheoThongSo(DS_LTC &dsltc, const string &nienKhoa, int hocK
     return -1;
 }
 
-// Tìm kiếm con trỏ Sinh Viên trên toàn trường (quét qua tất cả các Lớp)
-inline Sinhvien* timSinhVienToanTruong(DS_LOP &dslop, const string &maSV) {
+// Tìm kiếm con trỏ Sinh Viên trên toàn trường (quét qua tất cả các Lớp, tuỳ chọn trả về MALOP)
+inline Sinhvien* timSinhVienToanTruong(DS_LOP &dslop, const string &maSV, string *outMaLop = NULL) {
     for (int i = 0; i < dslop.n; i++) {
-        for (PTRSV p = dslop.nodes[i].dssv; p != NULL; p = p->next) {
-            if (p->sv.MASV == maSV) {
-                return &(p->sv);
-            }
+        PTRSV p = timKiemSinhVienTrongLop(dslop.nodes[i].dssv, maSV);
+        if (p != NULL) {
+            if (outMaLop != NULL) *outMaLop = dslop.nodes[i].MALOP;
+            return &(p->sv);
         }
     }
     return NULL;
+}
+
+// Tìm nhanh Sinh Viên từ bản ghi Đăng Ký dựa vào MALOP đã cache (fallback quét toàn trường nếu chưa có)
+inline Sinhvien* timSinhVienTheoDangKy(DS_LOP &dslop, Dangky &dk) {
+    if (!dk.MALOP.empty()) {
+        int idxLop = timKiemLop(dslop, dk.MALOP);
+        if (idxLop != -1) {
+            PTRSV p = timKiemSinhVienTrongLop(dslop.nodes[idxLop].dssv, dk.MASV);
+            if (p != NULL) return &(p->sv);
+        }
+    }
+    return timSinhVienToanTruong(dslop, dk.MASV, &dk.MALOP);
 }
 
 // Lấy danh sách SV đã đăng ký 1 LTC (Mục b, i, j), sắp xếp Alphabet theo Tên, Họ
@@ -751,7 +915,7 @@ inline int layDanhSachSVDangKyLTC(Loptinchi* ltc, DS_LOP &dslop, SinhVienDiemLTC
             arr[count].MASV = p->dk.MASV;
             arr[count].DIEM = p->dk.DIEM;
             arr[count].HUYDK = p->dk.HUYDK;
-            Sinhvien* sv = timSinhVienToanTruong(dslop, p->dk.MASV);
+            Sinhvien* sv = timSinhVienTheoDangKy(dslop, p->dk);
             if (sv != NULL) {
                 arr[count].HO = sv->HO;
                 arr[count].TEN = sv->TEN;
@@ -762,15 +926,12 @@ inline int layDanhSachSVDangKyLTC(Loptinchi* ltc, DS_LOP &dslop, SinhVienDiemLTC
             count++;
         }
     }
-    // Sắp xếp tăng dần theo Tên, nếu trùng tên sắp theo Họ
-    for (int i = 0; i < count - 1; i++) {
-        for (int j = i + 1; j < count; j++) {
-            if (arr[i].TEN > arr[j].TEN || (arr[i].TEN == arr[j].TEN && arr[i].HO > arr[j].HO)) {
-                SinhVienDiemLTC temp = arr[i];
-                arr[i] = arr[j];
-                arr[j] = temp;
-            }
-        }
+    // Sắp xếp tăng dần theo Tên, nếu trùng tên sắp theo Họ bằng QuickSort O(M log M)
+    if (count > 1) {
+        quickSort(arr, 0, count - 1, [](const SinhVienDiemLTC &a, const SinhVienDiemLTC &b) {
+            if (a.TEN != b.TEN) return a.TEN < b.TEN;
+            return a.HO < b.HO;
+        });
     }
     return count;
 }
@@ -947,7 +1108,7 @@ inline void docFileLop(DS_LOP &dslop) {
                         sv.TEN = ten;
                         sv.PHAI = phai;
                         sv.SODT = sodt;
-                        insertSinhVien(dslop.nodes[index].dssv, sv);
+                        insertSinhVien(dslop.nodes[index], sv);
                     }
                 }
             }
@@ -971,14 +1132,16 @@ inline void ghiFileLTC(DS_LTC &dsltc) {
                         << dsltc.nodes[i]->NHOM << ","
                         << dsltc.nodes[i]->SOSVMIN << ","
                         << dsltc.nodes[i]->SOSVMAX << ","
-                        << dsltc.nodes[i]->HUYLOP << endl;
+                        << dsltc.nodes[i]->HUYLOP << ","
+                        << (dsltc.nodes[i]->dangMo ? 1 : 0) << endl;
 
                 PTRDK p = dsltc.nodes[i]->dssvdk;
                 while (p != NULL) {
                     fileDK << dsltc.nodes[i]->MALOPTC << ","
                            << p->dk.MASV << ","
                            << p->dk.DIEM << ","
-                           << p->dk.HUYDK << endl;
+                           << p->dk.HUYDK << ","
+                           << p->dk.MALOP << endl;
                     p = p->next;
                 }
             }
@@ -989,7 +1152,9 @@ inline void ghiFileLTC(DS_LTC &dsltc) {
 }
 
 // Đọc danh sách LTC và Đăng Ký từ LopTinChi.txt và DangKy.txt
-inline void docFileLTC(DS_LTC &dsltc) {
+// Tham số pLop tuỳ chọn để tự động bổ sung MALOP từ DS_LOP cho file DangKy.txt cũ (4 cột)
+inline void docFileLTC(DS_LTC &dsltc, DS_LOP *pLop = NULL) {
+    dsltc.nextMaLTC = 1;
     ifstream fileLTC("LopTinChi.txt");
     if (fileLTC.is_open()) {
         string line;
@@ -998,10 +1163,13 @@ inline void docFileLTC(DS_LTC &dsltc) {
             if (line.empty()) continue;
 
             stringstream ss(line);
-            string maLTC_str, mamh, nienkhoa, hk_str, nhom_str, min_str, max_str, huy_str;
+            string maLTC_str, mamh, nienkhoa, hk_str, nhom_str, min_str, max_str, huy_str, dangMo_str;
             if (getline(ss, maLTC_str, ',') && getline(ss, mamh, ',') && getline(ss, nienkhoa, ',') &&
                 getline(ss, hk_str, ',') && getline(ss, nhom_str, ',') && getline(ss, min_str, ',') &&
-                getline(ss, max_str, ',') && getline(ss, huy_str)) {
+                getline(ss, max_str, ',') && getline(ss, huy_str, ',')) {
+                if (getline(ss, dangMo_str)) {
+                    dangMo_str = trimString(dangMo_str);
+                }
                 maLTC_str = trimString(maLTC_str);
                 mamh = trimString(mamh);
                 nienkhoa = trimString(nienkhoa);
@@ -1022,11 +1190,18 @@ inline void docFileLTC(DS_LTC &dsltc) {
                         ltc.SOSVMIN = stoi(min_str);
                         ltc.SOSVMAX = stoi(max_str);
                         ltc.HUYLOP = (huy_str == "1");
+                        ltc.dangMo = dangMo_str.empty() ? !ltc.HUYLOP : (!ltc.HUYLOP && dangMo_str != "0");
                         ltc.dssvdk = NULL;
+                        ltc.soSVDK = 0;
 
-                        dsltc.nodes[dsltc.n] = new Loptinchi;
-                        *dsltc.nodes[dsltc.n] = ltc;
-                        dsltc.n++;
+                        if (dsltc.n < MAXLTC) {
+                            dsltc.nodes[dsltc.n] = new Loptinchi;
+                            *dsltc.nodes[dsltc.n] = ltc;
+                            dsltc.n++;
+                            if (ltc.MALOPTC >= dsltc.nextMaLTC) {
+                                dsltc.nextMaLTC = ltc.MALOPTC + 1;
+                            }
+                        }
                     } catch(...) {}
                 }
             }
@@ -1042,9 +1217,12 @@ inline void docFileLTC(DS_LTC &dsltc) {
             if (line.empty()) continue;
 
             stringstream ss(line);
-            string maLTC_str, masv, diem_str, huyDK_str;
+            string maLTC_str, masv, diem_str, huyDK_str, maLop_dk;
             if (getline(ss, maLTC_str, ',') && getline(ss, masv, ',') &&
-                getline(ss, diem_str, ',') && getline(ss, huyDK_str)) {
+                getline(ss, diem_str, ',') && getline(ss, huyDK_str, ',')) {
+                if (getline(ss, maLop_dk)) {
+                    maLop_dk = trimString(maLop_dk);
+                }
                 maLTC_str = trimString(maLTC_str);
                 masv = trimString(masv);
                 diem_str = trimString(diem_str);
@@ -1057,10 +1235,14 @@ inline void docFileLTC(DS_LTC &dsltc) {
                         dk.MASV = masv;
                         dk.DIEM = stof(diem_str);
                         dk.HUYDK = (huyDK_str == "1");
+                        dk.MALOP = maLop_dk;
+                        if (dk.MALOP.empty() && pLop != NULL) {
+                            timSinhVienToanTruong(*pLop, dk.MASV, &dk.MALOP);
+                        }
 
                         for (int i = 0; i < dsltc.n; i++) {
                             if (dsltc.nodes[i] != NULL && dsltc.nodes[i]->MALOPTC == maLTC) {
-                                insertDangKy(dsltc.nodes[i]->dssvdk, dk);
+                                insertDangKy(*dsltc.nodes[i], dk);
                                 break;
                             }
                         }
@@ -1110,15 +1292,6 @@ inline void giaiPhongDSLop(DS_LOP &dslop) {
     dslop.n = 0;
 }
 
-// Giải phóng danh sách liên kết đơn Đăng ký trong 1 Lớp tín chỉ
-inline void giaiPhongDSDK(PTRDK &First) {
-    while (First != NULL) {
-        PTRDK temp = First;
-        First = First->next;
-        delete temp;
-    }
-}
-
 // Giải phóng toàn bộ mảng con trỏ Lớp tín chỉ và các danh sách đăng ký đi kèm
 inline void giaiPhongDSLTC(DS_LTC &dsltc) {
     for (int i = 0; i < dsltc.n; i++) {
@@ -1129,6 +1302,7 @@ inline void giaiPhongDSLTC(DS_LTC &dsltc) {
         }
     }
     dsltc.n = 0;
+    dsltc.nextMaLTC = 1;
 }
 
 // Giải phóng toàn bộ tài nguyên bộ nhớ động của toàn bộ hệ thống
@@ -1136,6 +1310,212 @@ inline void giaiPhongToanBoHeThong(treeMH &dsmh, DS_LOP &dslop, DS_LTC &dsltc) {
     giaiPhongCayMH(dsmh);
     giaiPhongDSLop(dslop);
     giaiPhongDSLTC(dsltc);
+}
+
+// ==========================================
+// 8. CÁC HÀM XỬ LÝ NGHIỆP VỤ HOÀN TÁC (UNDO ENGINE)
+// Sử dụng Template Class StackUndo<T> từ model.h
+// ==========================================
+
+// Hoàn tác cho Môn học (Cây BST)
+inline bool thucHienUndoMonHoc(treeMH &t, StackUndo<Monhoc> &undoStack, string &thongBao) {
+    UndoActionType type;
+    Monhoc oldVal, newVal;
+    string extraId;
+    if (!undoStack.pop(type, oldVal, newVal, extraId)) {
+        thongBao = "Khong co thao tac nao de hoan tac!";
+        return false;
+    }
+
+    if (type == UNDO_ADD) {
+        if (xoaNodeMonHoc(t, newVal.MAMH)) {
+            thongBao = "Da hoan tac: Xoa mon hoc vua them [" + newVal.MAMH + "]";
+            return true;
+        }
+    } else if (type == UNDO_DELETE) {
+        if (insertMH(t, oldVal)) {
+            thongBao = "Da hoan tac: Khoi phuc mon hoc da xoa [" + oldVal.MAMH + "]";
+            return true;
+        }
+    } else if (type == UNDO_EDIT) {
+        treeMH node = timKiemMonHoc(t, newVal.MAMH);
+        if (node != NULL) {
+            node->mh = oldVal;
+            thongBao = "Da hoan tac: Khoi phuc thong tin mon hoc [" + oldVal.MAMH + "]";
+            return true;
+        }
+    }
+    thongBao = "Loi khi thuc hien hoan tac mon hoc!";
+    return false;
+}
+
+// Hoàn tác cho Lớp học (Mảng tuyến tính)
+inline bool thucHienUndoLop(DS_LOP &dslop, StackUndo<Lop> &undoStack, string &thongBao) {
+    UndoActionType type;
+    Lop oldVal, newVal;
+    string extraId;
+    if (!undoStack.pop(type, oldVal, newVal, extraId)) {
+        thongBao = "Khong co thao tac nao de hoan tac!";
+        return false;
+    }
+
+    if (type == UNDO_ADD) {
+        int idx = timKiemLop(dslop, newVal.MALOP);
+        if (idx != -1 && xoaLop(dslop, idx)) {
+            thongBao = "Da hoan tac: Xoa lop vua them [" + newVal.MALOP + "]";
+            return true;
+        }
+    } else if (type == UNDO_DELETE) {
+        if (insertLop(dslop, oldVal)) {
+            thongBao = "Da hoan tac: Khoi phuc lop da xoa [" + oldVal.MALOP + "]";
+            return true;
+        }
+    } else if (type == UNDO_EDIT) {
+        int idx = timKiemLop(dslop, newVal.MALOP);
+        if (idx != -1) {
+            dslop.nodes[idx].TENLOP = oldVal.TENLOP;
+            thongBao = "Da hoan tac: Khoi phuc ten lop [" + oldVal.MALOP + "]";
+            return true;
+        }
+    }
+    thongBao = "Loi khi thuc hien hoan tac lop!";
+    return false;
+}
+
+// Hoàn tác cho Sinh viên (Danh sách liên kết đơn)
+inline bool thucHienUndoSinhVien(DS_LOP &dslop, StackUndo<Sinhvien> &undoStack, string &thongBao) {
+    UndoActionType type;
+    Sinhvien oldVal, newVal;
+    string maLop;
+    if (!undoStack.pop(type, oldVal, newVal, maLop)) {
+        thongBao = "Khong co thao tac nao de hoan tac!";
+        return false;
+    }
+
+    int idxLop = timKiemLop(dslop, maLop);
+    if (idxLop == -1) {
+        thongBao = "Loi: Khong tim thay lop " + maLop;
+        return false;
+    }
+
+    if (type == UNDO_ADD) {
+        if (xoaSinhVienKhoiLop(dslop.nodes[idxLop], newVal.MASV)) {
+            thongBao = "Da hoan tac: Xoa sinh vien vua them [" + newVal.MASV + "]";
+            return true;
+        }
+    } else if (type == UNDO_DELETE) {
+        insertSinhVien(dslop.nodes[idxLop], oldVal);
+        thongBao = "Da hoan tac: Khoi phuc sinh vien da xoa [" + oldVal.MASV + "]";
+        return true;
+    } else if (type == UNDO_EDIT) {
+        PTRSV p = dslop.nodes[idxLop].dssv;
+        while (p != NULL) {
+            if (p->sv.MASV == newVal.MASV || p->sv.MASV == oldVal.MASV) {
+                bool doiHoTen = (p->sv.TEN != oldVal.TEN || p->sv.HO != oldVal.HO);
+                p->sv = oldVal;
+                if (doiHoTen) sapXepSinhVien(dslop.nodes[idxLop].dssv);
+                thongBao = "Da hoan tac: Khoi phuc thong tin SV [" + oldVal.MASV + "]";
+                return true;
+            }
+            p = p->next;
+        }
+    }
+    thongBao = "Loi khi thuc hien hoan tac sinh vien!";
+    return false;
+}
+
+// Hoàn tác cho Lớp tín chỉ (Mảng con trỏ)
+inline bool thucHienUndoLTC(DS_LTC &dsltc, StackUndo<Loptinchi> &undoStack, string &thongBao) {
+    UndoActionType type;
+    Loptinchi oldVal, newVal;
+    string extraId;
+    if (!undoStack.pop(type, oldVal, newVal, extraId)) {
+        thongBao = "Khong co thao tac nao de hoan tac!";
+        return false;
+    }
+
+    if (type == UNDO_ADD) {
+        int res = xoaLTC(dsltc, newVal.MALOPTC);
+        if (res == 1) {
+            thongBao = "Da hoan tac: Xoa LTC vua them [Ma LTC: " + to_string(newVal.MALOPTC) + "]";
+            return true;
+        }
+        if (res == -1) {
+            thongBao = "Khong the hoan tac xoa LTC [" + to_string(newVal.MALOPTC) + "] vi da co SV dang ky!";
+            return false;
+        }
+    } else if (type == UNDO_DELETE) {
+        int idx = timKiemLTC(dsltc, oldVal.MALOPTC, true);
+        if (idx != -1) {
+            dsltc.nodes[idx]->HUYLOP = false;
+            dsltc.nodes[idx]->dangMo = oldVal.dangMo;
+            thongBao = "Da hoan tac: Khoi phuc LTC da huy [Ma LTC: " + to_string(oldVal.MALOPTC) + "]";
+            return true;
+        }
+        oldVal.dssvdk = NULL;
+        oldVal.soSVDK = 0;
+        if (insertLTC(dsltc, oldVal)) {
+            thongBao = "Da hoan tac: Khoi phuc LTC da xoa [Ma LTC: " + to_string(oldVal.MALOPTC) + "]";
+            return true;
+        }
+    } else if (type == UNDO_EDIT) {
+        int idx = timKiemLTC(dsltc, newVal.MALOPTC);
+        if (idx != -1 && dsltc.nodes[idx] != NULL) {
+            PTRDK pDk = dsltc.nodes[idx]->dssvdk;
+            int curSoSVDK = dsltc.nodes[idx]->soSVDK;
+            *(dsltc.nodes[idx]) = oldVal;
+            dsltc.nodes[idx]->dssvdk = pDk;
+            dsltc.nodes[idx]->soSVDK = curSoSVDK;
+            thongBao = "Da hoan tac: Khoi phuc thong tin LTC [Ma LTC: " + to_string(oldVal.MALOPTC) + "]";
+            return true;
+        }
+    }
+    thongBao = "Loi khi thuc hien hoan tac LTC!";
+    return false;
+}
+
+// Hoàn tác cho Đăng ký tín chỉ (Danh sách liên kết đơn)
+inline bool thucHienUndoDangKy(DS_LTC &dsltc, const string &maSV, StackUndo<Dangky> &undoStack, string &thongBao) {
+    UndoActionType type;
+    Dangky oldVal, newVal;
+    string maLTCText;
+    if (!undoStack.pop(type, oldVal, newVal, maLTCText)) {
+        thongBao = "Khong co thao tac nao de hoan tac!";
+        return false;
+    }
+
+    int maLTC = stoi(maLTCText);
+    if (type == UNDO_ADD) {
+        if (huyDangKyLTC(dsltc, maLTC, maSV) == 1) {
+            thongBao = "Da hoan tac: Huy dang ky LTC [" + maLTCText + "]";
+            return true;
+        }
+    } else if (type == UNDO_DELETE) {
+        if (dangKyLTC(dsltc, maLTC, maSV, oldVal.MALOP) == 1) {
+            thongBao = "Da hoan tac: Dang ky lai LTC [" + maLTCText + "]";
+            return true;
+        }
+    }
+    thongBao = "Loi khi thuc hien hoan tac dang ky!";
+    return false;
+}
+
+// Hoàn tác cho Nhập điểm LTC
+inline bool thucHienUndoNhapDiem(DS_LTC &dsltc, int maLopTC, StackUndo<SinhVienDiemLTC> &undoStack, string &thongBao) {
+    UndoActionType type;
+    SinhVienDiemLTC oldVal, newVal;
+    string extraId;
+    if (!undoStack.pop(type, oldVal, newVal, extraId)) {
+        thongBao = "Khong co thao tac nao de hoan tac!";
+        return false;
+    }
+
+    if (capNhatDiemSinhVien(dsltc, maLopTC, oldVal.MASV, oldVal.DIEM)) {
+        thongBao = "Da hoan tac: Khoi phuc diem SV [" + oldVal.MASV + "] ve " + (oldVal.DIEM < 0 ? "Chua co" : to_string(oldVal.DIEM));
+        return true;
+    }
+    thongBao = "Loi khi hoan tac diem sinh vien!";
+    return false;
 }
 
 #endif // LOGIC_H

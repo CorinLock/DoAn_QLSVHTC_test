@@ -1,0 +1,7 @@
+# Compiled executables
+*.exe
+
+# Scratch scripts and Python cache
+scratch/
+__pycache__/
+*.pyc

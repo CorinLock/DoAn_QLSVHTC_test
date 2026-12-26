@@ -123,6 +123,73 @@ inline void clrscr() {
     }
 }
 
+// Lưu và khôi phục vùng màn hình Console bên dưới popup/form (tránh xóa đen nền bảng)
+struct ConsoleSnapshot {
+    CHAR_INFO* buffer = nullptr;
+    COORD size = {0, 0};
+    SMALL_RECT region = {0, 0, 0, 0};
+    bool valid = false;
+
+    ConsoleSnapshot() = default;
+    ConsoleSnapshot(const ConsoleSnapshot&) = delete;
+    ConsoleSnapshot& operator=(const ConsoleSnapshot&) = delete;
+
+    void release() {
+        if (buffer != nullptr) {
+            delete[] buffer;
+            buffer = nullptr;
+        }
+        valid = false;
+    }
+
+    void save(int x, int y, int w, int h) {
+        release();
+        HANDLE hOut = layHandleConsole();
+        CONSOLE_SCREEN_BUFFER_INFO csbi;
+        if (!GetConsoleScreenBufferInfo(hOut, &csbi)) return;
+
+        short left = (x < 0) ? 0 : static_cast<short>(x);
+        short top = (y < 0) ? 0 : static_cast<short>(y);
+        short right = static_cast<short>(x + w);
+        short bottom = static_cast<short>(y + h);
+        if (right >= csbi.dwSize.X) right = csbi.dwSize.X - 1;
+        if (bottom >= csbi.dwSize.Y) bottom = csbi.dwSize.Y - 1;
+        if (right < left || bottom < top) return;
+
+        size.X = right - left + 1;
+        size.Y = bottom - top + 1;
+        region = { left, top, right, bottom };
+        buffer = new CHAR_INFO[size.X * size.Y];
+        COORD bufCoord = { 0, 0 };
+        if (ReadConsoleOutputW(hOut, buffer, size, bufCoord, &region)) {
+            valid = true;
+        } else {
+            release();
+        }
+    }
+
+    void restoreOrClear(int x, int y, int w, int h) {
+        if (valid && buffer != nullptr) {
+            HANDLE hOut = layHandleConsole();
+            COORD bufCoord = { 0, 0 };
+            SMALL_RECT writeRegion = region;
+            if (WriteConsoleOutputW(hOut, buffer, size, bufCoord, &writeRegion)) {
+                release();
+                return;
+            }
+        }
+        release();
+        SetColorAndBG(7, 0);
+        string emptyLine(w + 1, ' ');
+        for (int i = 0; i <= h; i++) {
+            gotoxy(x, y + i);
+            cout << emptyLine;
+        }
+    }
+
+    ~ConsoleSnapshot() { release(); }
+};
+
 // ==========================================
 // ĐỊNH NGHĨA MÃ PHÍM BÀN PHÍM
 // ==========================================
@@ -141,6 +208,7 @@ inline void clrscr() {
 #define KEY_F6 64
 #define KEY_F7 65
 #define KEY_F8 66
+#define KEY_F9 67
 #define KEY_HOME 71
 #define KEY_PGUP 73
 #define KEY_END 79
@@ -171,6 +239,19 @@ inline string padCenter(string s, int width) {
     int left = (width - static_cast<int>(clean.length())) / 2;
     int right = width - static_cast<int>(clean.length()) - left;
     return string(left, ' ') + clean + string(right, ' ');
+}
+
+// In nhãn phím thao tác (Badge) theo chuẩn thiết kế giao diện đồng bộ
+inline void inBadge(const string &text, int width = 0) {
+    SetBGColor(15);
+    SetColor(0);
+    if (width > 0) {
+        cout << padCenter(text, width);
+    } else {
+        cout << " " << text << " ";
+    }
+    SetBGColor(0);
+    SetColor(7);
 }
 
 inline string formatDiem(float d) {
@@ -313,10 +394,7 @@ struct TreeLineNode {
 };
 
 inline int tinhChieuCaoCay(treeMH t) {
-    if (t == NULL) return 0;
-    int hl = tinhChieuCaoCay(t->left);
-    int hr = tinhChieuCaoCay(t->right);
-    return 1 + (hl > hr ? hl : hr);
+    return layChieuCaoNodeMH(t);
 }
 
 inline bool kiemTraCanBangAVL(treeMH t) {
@@ -428,8 +506,8 @@ inline void xemCayMonHoc(treeMH dsmh) {
     while (true) {
         // Dòng 1: Tiêu đề màn hình
         gotoxy(x, 1);
-        SetColor(11); cout << "BST DATA STRUCTURE VISUALIZER";
-        SetColor(7);  cout << " - Binary Search Tree Hierarchy (Pre-Order NLR)";
+        SetColor(11); cout << "AVL DATA STRUCTURE VISUALIZER";
+        SetColor(7);  cout << " - Balanced Binary Search Tree (Pre-Order NLR)";
 
         // Dòng 2: Thanh thông số cấu trúc cây
         gotoxy(x, 2);
@@ -690,6 +768,9 @@ inline void popupBieuDoPhanPhoiDiem(const string &tieuDe, const float danhSachDi
     int py = 4;
     int innerWidth = 72; // Width between borders
 
+    ConsoleSnapshot bgSnap;
+    bgSnap.save(px, py, innerWidth + 1, 18);
+
     // 1. Viền trên
     gotoxy(px, py);
     SetColorAndBG(11, 0);
@@ -816,16 +897,12 @@ inline void popupBieuDoPhanPhoiDiem(const string &tieuDe, const float danhSachDi
     cout << char(192) << string(innerWidth, (char)196) << char(217);
     SetColorAndBG(7, 0);
 
-    _getch();
-    if (_kbhit()) _getch();
+    char k = _getch();
+    if (k == -32 || k == 0) _getch();
 
-    // Xoa khung bieu do khi thoat de khong bi chop giat man hinh
+    // Khoi phuc khung nen phia sau bieu do
     SetColorAndBG(7, 0);
-    string emptyLine(innerWidth + 2, ' ');
-    for (int i = 0; i <= 18; i++) {
-        gotoxy(px, py + i);
-        cout << emptyLine;
-    }
+    bgSnap.restoreOrClear(px, py, innerWidth + 1, 18);
 }
 
 // ========================================================
@@ -871,6 +948,10 @@ inline bool nhapChuoiCoCancel(
 
     while (true) {
         char c = _getch();
+        if (c == -32 || c == 0) {
+            _getch();
+            continue;
+        }
         if (c == KEY_ESC) {
             SetColorAndBG(7, 0);
             anConTro();
@@ -961,6 +1042,9 @@ inline bool popupCanhBao(string thongBao, bool canXacNhan = false) {
     int h = 4;
     int x = (120 - w) / 2;
     int y = 11;
+
+    ConsoleSnapshot bgSnap;
+    bgSnap.save(x, y, w, h);
     
     // Nền đỏ (color 12: Light Red), chữ trắng sáng (color 15)
     SetBGColor(12); SetColor(15);
@@ -994,11 +1078,7 @@ inline bool popupCanhBao(string thongBao, bool canXacNhan = false) {
     
     auto xoaKhung = [&]() {
         SetColorAndBG(7, 0);
-        string empty(w + 1, ' ');
-        for (int i = 0; i <= h; i++) {
-            gotoxy(x, y + i);
-            cout << empty;
-        }
+        bgSnap.restoreOrClear(x, y, w, h);
     };
 
     // Hướng dẫn phím ở chân viền dưới
@@ -1008,6 +1088,7 @@ inline bool popupCanhBao(string thongBao, bool canXacNhan = false) {
         gotoxy(hkPos, y + h); SetColor(14); cout << hotkeys; SetColor(15);
         while(true) {
             char c = _getch();
+            if (c == -32 || c == 0) { _getch(); continue; }
             if (c == KEY_ENTER) { SetBGColor(0); SetColor(7); xoaKhung(); return true; }
             if (c == KEY_ESC) { SetBGColor(0); SetColor(7); xoaKhung(); return false; }
         }
@@ -1015,7 +1096,8 @@ inline bool popupCanhBao(string thongBao, bool canXacNhan = false) {
         string hotkeys = " [ Nhan phim bat ky de tiep tuc... ] ";
         int hkPos = x + (w - static_cast<int>(hotkeys.length())) / 2;
         gotoxy(hkPos, y + h); SetColor(14); cout << hotkeys; SetColor(15);
-        _getch();
+        char k = _getch();
+        if (k == -32 || k == 0) _getch();
         SetBGColor(0); SetColor(7);
         xoaKhung();
         return false;
@@ -1028,6 +1110,9 @@ inline void popupThongBaoThanhCong(string thongBao) {
     int h = 4;
     int x = (120 - w) / 2;
     int y = 11;
+
+    ConsoleSnapshot bgSnap;
+    bgSnap.save(x, y, w, h);
     
     // Nền xanh lá đậm (color 2: Green), chữ trắng sáng (color 15)
     SetBGColor(2); SetColor(15);
@@ -1063,13 +1148,10 @@ inline void popupThongBaoThanhCong(string thongBao) {
     string hotkeys = " [ Nhan phim bat ky de tiep tuc... ] ";
     int hkPos = x + (w - static_cast<int>(hotkeys.length())) / 2;
     gotoxy(hkPos, y + h); SetColor(14); cout << hotkeys; SetColor(15);
-    _getch();
-    SetBGColor(0); SetColor(7);
-    string empty(w + 1, ' ');
-    for (int i = 0; i <= h; i++) {
-        gotoxy(x, y + i);
-        cout << empty;
-    }
+    char k = _getch();
+    if (k == -32 || k == 0) _getch();
+    SetColorAndBG(7, 0);
+    bgSnap.restoreOrClear(x, y, w, h);
 }
 
 inline bool popupNhapMa(string tieuDe, string nhan, string &maNhap, KieuNhap kieu = NHAP_MA, int maxLen = 15, bool choPhepRong = false) {
@@ -1079,6 +1161,9 @@ inline bool popupNhapMa(string tieuDe, string nhan, string &maNhap, KieuNhap kie
     int x = (120 - w) / 2;
     if (x < 2) x = 2;
     int y = 10, h = 6;
+
+    ConsoleSnapshot bgSnap;
+    bgSnap.save(x, y, w, h);
 
     SetColorAndBG(0, 7);
     for (int i = 0; i <= h; i++) {
@@ -1113,11 +1198,7 @@ inline bool popupNhapMa(string tieuDe, string nhan, string &maNhap, KieuNhap kie
     bool kq = nhapChuoiCoCancel(maNhap, maxLen, kieu, choPhepRong, inputX, inputY, inputW);
     
     SetColorAndBG(7, 0);
-    string emptyLine(w + 1, ' ');
-    for (int i = 0; i <= h; i++) {
-        gotoxy(x, y + i);
-        cout << emptyLine;
-    }
+    bgSnap.restoreOrClear(x, y, w, h);
     anConTro();
     return kq;
 }
@@ -1229,6 +1310,9 @@ inline bool chayFormNhapLieu(
     int numFields,
     int &curField
 ) {
+    ConsoleSnapshot bgSnap;
+    bgSnap.save(x, y, w, h);
+
     veKhungForm(x, y, w, h, tieuDe, huongDan);
 
     if (curField < 0 || curField >= numFields || fields[curField].readOnly) {
@@ -1251,11 +1335,7 @@ inline bool chayFormNhapLieu(
         char c = _getch();
         if (c == KEY_ESC) {
             SetColorAndBG(7, 0);
-            string emptyLine(w + 1, ' ');
-            for (int i = 0; i <= h; i++) {
-                gotoxy(x, y + i);
-                cout << emptyLine;
-            }
+            bgSnap.restoreOrClear(x, y, w, h);
             anConTro();
             return false;
         }
@@ -1301,6 +1381,8 @@ inline bool chayFormNhapLieu(
                 }
             }
             else if (c == 68) { // F10 - Lưu nhanh
+                SetColorAndBG(7, 0);
+                bgSnap.restoreOrClear(x, y, w, h);
                 anConTro();
                 return true;
             }
@@ -1327,11 +1409,7 @@ inline bool chayFormNhapLieu(
             }
             if (laFieldCuoi) {
                 SetColorAndBG(7, 0);
-                string emptyLine(w + 1, ' ');
-                for (int i = 0; i <= h; i++) {
-                    gotoxy(x, y + i);
-                    cout << emptyLine;
-                }
+                bgSnap.restoreOrClear(x, y, w, h);
                 anConTro();
                 return true;
             } else {
@@ -1464,6 +1542,41 @@ inline bool popupNhapThongSoLTC(string tieuDe, string &nienKhoa, int &hocKy, str
             continue;
         }
 
+        break;
+    }
+
+    SetColorAndBG(7, 0);
+    anConTro();
+    return true;
+}
+
+// Popup nhập Niên khóa & Học kỳ (dùng cho Tự động hủy LTC và chọn kỳ Đăng ký LTC)
+inline bool popupNhapNienKhoaHocKy(string &nienKhoa, int &hocKy, const string &tieuDe = "TU DONG HUY LTC THIEU SINH VIEN (< MIN)") {
+    int x = 26, y = 7, w = 68, h = 7;
+    string huongDan = "[Up/Down]: Chon   [Left/Right]: Hoc ky   [Enter]: Tiep tuc";
+
+    string strHK = (hocKy >= 1 && hocKy <= 3) ? to_string(hocKy) : "1";
+    int initHKIdx = (hocKy >= 1 && hocKy <= 3) ? (hocKy - 1) : 0;
+
+    FormField fields[] = {
+        { "Nien khoa :", &nienKhoa, 9, NHAP_NIEN_KHOA, false, FF_TEXT, {}, 0, 0, x + 4, y + 2, x + 22, y + 2, 40 },
+        { "Hoc ky    :", &strHK, 1, NHAP_SO_NGUYEN, false, FF_CHOICE, {"1", "2", "3"}, 3, initHKIdx, x + 4, y + 4, x + 22, y + 4, 40 }
+    };
+    int numFields = sizeof(fields) / sizeof(fields[0]);
+    int curField = 0;
+
+    while (true) {
+        if (!chayFormNhapLieu(x, y, w, h, tieuDe, huongDan, fields, numFields, curField)) {
+            SetColorAndBG(7, 0);
+            anConTro();
+            return false;
+        }
+        if (!kiemTraNienKhoaHopLe(nienKhoa)) {
+            popupCanhBao("Loi: Nien khoa phai co dang YYYY-YYYY (VD: 2026-2027)!", false);
+            curField = 0;
+            continue;
+        }
+        try { hocKy = stoi(strHK); } catch(...) { hocKy = 1; }
         break;
     }
 
@@ -1651,9 +1764,9 @@ inline bool hienThiFormSinhVien(Sinhvien &sv, bool laThemMoi) {
     return true; 
 }
 
-inline bool hienThiFormLTC(Loptinchi &ltc, bool laThemMoi) {
+inline bool hienThiFormLTC(Loptinchi &ltc, bool laThemMoi, bool khoaThongTinChinh = false) {
     int x = 24, y = 3, w = 72, h = 17;
-    string tieuDe = laThemMoi ? "MO LOP TIN CHI MOI" : "SUA LOP TIN CHI";
+    string tieuDe = laThemMoi ? "MO LOP TIN CHI MOI" : (khoaThongTinChinh ? "SUA LTC (DA CO SV - KHOA MON/KY)" : "SUA LOP TIN CHI");
     string huongDan = "[Up/Down]: Chon   [Enter]: Luu   [ESC]: Huy";
 
     string strMa = (ltc.MALOPTC > 0) ? to_string(ltc.MALOPTC) : "";
@@ -1664,15 +1777,15 @@ inline bool hienThiFormLTC(Loptinchi &ltc, bool laThemMoi) {
 
     FormField fields[] = {
         { "Ma LTC (So)       :", &strMa, 6, NHAP_SO_NGUYEN, !laThemMoi, FF_TEXT, {}, 0, 0, x + 4, y + 2, x + 26, y + 2, 40 },
-        { "Ma Mon Hoc        :", &ltc.MAMH, 10, NHAP_MA, false, FF_TEXT, {}, 0, 0, x + 4, y + 4, x + 26, y + 4, 40 },
-        { "Nien Khoa         :", &ltc.NIENKHOA, 9, NHAP_NIEN_KHOA, false, FF_TEXT, {}, 0, 0, x + 4, y + 6, x + 26, y + 6, 40 },
-        { "Hoc Ky (1, 2, 3)  :", &strHK, 1, NHAP_SO_NGUYEN, false, FF_TEXT, {}, 0, 0, x + 4, y + 8, x + 26, y + 8, 40 },
+        { "Ma Mon Hoc        :", &ltc.MAMH, 10, NHAP_MA, khoaThongTinChinh, FF_TEXT, {}, 0, 0, x + 4, y + 4, x + 26, y + 4, 40 },
+        { "Nien Khoa         :", &ltc.NIENKHOA, 9, NHAP_NIEN_KHOA, khoaThongTinChinh, FF_TEXT, {}, 0, 0, x + 4, y + 6, x + 26, y + 6, 40 },
+        { "Hoc Ky (1, 2, 3)  :", &strHK, 1, NHAP_SO_NGUYEN, khoaThongTinChinh, FF_TEXT, {}, 0, 0, x + 4, y + 8, x + 26, y + 8, 40 },
         { "Nhom (So nguyen)  :", &strNhom, 2, NHAP_SO_NGUYEN, false, FF_TEXT, {}, 0, 0, x + 4, y + 10, x + 26, y + 10, 40 },
         { "SV Toi thieu (MIN):", &strMin, 4, NHAP_SO_NGUYEN, false, FF_TEXT, {}, 0, 0, x + 4, y + 12, x + 26, y + 12, 40 },
         { "SV Toi da (MAX)   :", &strMax, 4, NHAP_SO_NGUYEN, false, FF_TEXT, {}, 0, 0, x + 4, y + 14, x + 26, y + 14, 40 }
     };
     int numFields = sizeof(fields) / sizeof(fields[0]);
-    int curField = (!laThemMoi) ? 1 : 0;
+    int curField = (!laThemMoi) ? (khoaThongTinChinh ? 4 : 1) : 0;
 
     while (true) {
         if (!chayFormNhapLieu(x, y, w, h, tieuDe, huongDan, fields, numFields, curField)) {
@@ -1749,6 +1862,8 @@ inline void quanLyMonHocToanDien(treeMH &t, DS_LTC &dsltc) {
     
     const string searchFieldNames[] = { "ALL", "MAMH", "NAME", "LT", "TH" };
     const string sortNames[] = { "MAMH (ID)", "NAME (A-Z)", "STC_LT", "STC_TH" };
+
+    StackUndo<Monhoc> undoStack;
 
     clrscr();
 
@@ -1855,24 +1970,7 @@ inline void quanLyMonHocToanDien(treeMH &t, DS_LTC &dsltc) {
         cout << "  Matches: " << total << "/" << totalAll << "  " << string(10, ' ');
 
         // Viền trên bảng
-        SetColorAndBG(9, 0);
-        gotoxy(x, y); 
-        cout << char(218) << string(5, (char)196) << char(194) << string(15, (char)196) << char(194) 
-             << string(35, (char)196) << char(194) << string(10, (char)196) << char(194) 
-             << string(10, (char)196) << char(191);
-        
-        // Header
-        gotoxy(x, y + 1);
-        cout << char(179) << " STT " << char(179) << " MA MON HOC    " 
-             << char(179) << " TEN MON HOC                       " 
-             << char(179) << " STC LT   " << char(179) << " STC TH   " << char(179);
-             
-        // Viền giữa
-        gotoxy(x, y + 2); 
-        cout << char(195) << string(5, (char)196) << char(197) << string(15, (char)196) << char(197) 
-             << string(35, (char)196) << char(197) << string(10, (char)196) << char(197) 
-             << string(10, (char)196) << char(180);
-        SetColorAndBG(7, 0);
+        int toaDoY = y + 3 + limit;
 
         // Lambda vẽ 1 dòng dữ liệu đơn lẻ (tối ưu hóa triệt tiêu chớp giật)
         auto veMotDong = [&](int r) {
@@ -1910,44 +2008,69 @@ inline void quanLyMonHocToanDien(treeMH &t, DS_LTC &dsltc) {
             }
         };
 
-        // Vẽ toàn bộ 16 dòng dữ liệu ban đầu
-        for (int r = 0; r < limit; r++) {
-            veMotDong(r);
-        }
-        
-        // Vẽ thanh cuộn dọc trực quan
-        veThanhCuon(x + 82, y + 3, limit, total, firstVisible);
+        auto veToanBoBang = [&]() {
+            SetColorAndBG(9, 0);
+            gotoxy(x, y);
+            cout << char(218) << string(5, (char)196) << char(194) << string(15, (char)196) << char(194)
+                 << string(35, (char)196) << char(194) << string(10, (char)196) << char(194)
+                 << string(10, (char)196) << char(191);
 
-        // Viền dưới khép kín
-        int toaDoY = y + 3 + limit;
-        SetColorAndBG(9, 0);
-        gotoxy(x, toaDoY); 
-        cout << char(192) << string(5, (char)196) << char(193) << string(15, (char)196) << char(193) 
-             << string(35, (char)196) << char(193) << string(10, (char)196) << char(193) 
-             << string(10, (char)196) << char(217);
-        SetColorAndBG(7, 0);
+            gotoxy(x, y + 1);
+            cout << char(179) << " STT " << char(179) << " MA MON HOC    "
+                 << char(179) << " TEN MON HOC                       "
+                 << char(179) << " STC LT   " << char(179) << " STC TH   " << char(179);
+
+            gotoxy(x, y + 2);
+            cout << char(195) << string(5, (char)196) << char(197) << string(15, (char)196) << char(197)
+                 << string(35, (char)196) << char(197) << string(10, (char)196) << char(197)
+                 << string(10, (char)196) << char(180);
+            SetColorAndBG(7, 0);
+
+            for (int r = 0; r < limit; r++) {
+                veMotDong(r);
+            }
+            veThanhCuon(x + 82, y + 3, limit, total, firstVisible);
+
+            SetColorAndBG(9, 0);
+            gotoxy(x, toaDoY);
+            cout << char(192) << string(5, (char)196) << char(193) << string(15, (char)196) << char(193)
+                 << string(35, (char)196) << char(193) << string(10, (char)196) << char(193)
+                 << string(10, (char)196) << char(217);
+            SetColorAndBG(7, 0);
+        };
+
+        veToanBoBang();
         
-        // Dòng 1: Navigation Badges (Vẽ đúng 1 lần duy nhất, không vẽ lại khi di chuyển phím)
-        gotoxy(x, toaDoY + 2); 
-        SetBGColor(15); SetColor(0); cout << " [ESC] Exit "; SetBGColor(0); cout << " ";
-        SetBGColor(15); SetColor(0); cout << " [F1] Add "; SetBGColor(0); cout << " ";
-        SetBGColor(15); SetColor(0); cout << " [F2] Save "; SetBGColor(0); cout << " ";
-        SetBGColor(15); SetColor(0); cout << " [F3/Enter] Edit "; SetBGColor(0); cout << " ";
-        SetBGColor(15); SetColor(0); cout << " [DEL] Delete "; SetBGColor(0); cout << " ";
-        SetBGColor(15); SetColor(0); cout << " [F4] Filter By "; SetBGColor(0); cout << " ";
-        SetBGColor(15); SetColor(0); cout << " [F5] Sort By "; SetBGColor(0); cout << " ";
-        SetBGColor(15); SetColor(0); cout << " [F8] Tree View "; SetBGColor(0);
-        SetColor(7);
-        
-        // Dòng 2: Action Details & Row Info
-        gotoxy(x, toaDoY + 3);
+        // Dòng 1: Data Actions (W1 = 78)
+        gotoxy(x, toaDoY + 2);
+        inBadge("[F1] Add", 15); cout << " ";
+        inBadge("[F2] Edit", 15); cout << " ";
+        inBadge("[DEL] Delete", 15); cout << " ";
+        inBadge("[F3] Undo", 15); cout << " ";
+        inBadge("[F6] Save", 14);
+
+        // Khoảng trống tách biệt giữa 2 hàng nút (Tránh dính ô trắng)
+        gotoxy(x, toaDoY + 3); cout << string(85, ' ');
+
+        // Dòng 2: Navigation & System (W2 = 78)
+        gotoxy(x, toaDoY + 4);
+        inBadge("[F4] Filter By", 19); cout << " ";
+        inBadge("[F5] Sort By", 19); cout << " ";
+        inBadge("[F8] Tree View", 19); cout << " ";
+        inBadge("[ESC] Exit", 18);
+
+        // Khoảng trống trước thanh trạng thái
+        gotoxy(x, toaDoY + 5); cout << string(85, ' ');
+
+        // Dòng 3: Action Details & Row Info
+        gotoxy(x, toaDoY + 6);
         SetColor(14); 
         cout << "[Up/Down]: Select Row   |   [Type to Search]   |   [Backspace]: Erase   |   Row: " 
              << (total == 0 ? 0 : selectedIdx + 1) << "/" << total << "       "; 
         SetColor(7);
 
         auto capNhatRowInfo = [&]() {
-            gotoxy(x + 81, toaDoY + 3);
+            gotoxy(x + 81, toaDoY + 6);
             SetColor(14);
             cout << padRight(to_string(total == 0 ? 0 : selectedIdx + 1) + "/" + to_string(total), 10);
             SetColor(7);
@@ -1958,6 +2081,40 @@ inline void quanLyMonHocToanDien(treeMH &t, DS_LTC &dsltc) {
         // Khi bấm Up/Down chỉ cập nhật đúng 2 dòng, không vẽ lại thanh chỉ dẫn
         // ==========================================
         bool canTaiLaiDuLieu = false;
+        auto thucHienLuu = [&]() {
+            ghiFileMonHoc(t);
+            popupThongBaoThanhCong("Da luu danh sach Mon hoc vao file thanh cong!");
+            canTaiLaiDuLieu = true;
+        };
+        auto thucHienUndo = [&]() {
+            string msg;
+            if (thucHienUndoMonHoc(t, undoStack, msg)) {
+                popupThongBaoThanhCong(msg);
+                needReloadData = true;
+            } else {
+                popupCanhBao(msg, false);
+            }
+            canTaiLaiDuLieu = true;
+        };
+        auto thucHienSuaMH = [&]() {
+            if (total == 0) {
+                popupCanhBao("Danh sach mon hoc dang trong!", false);
+            } else {
+                string maSua = allMH[displayIdx[selectedIdx]].MAMH;
+                treeMH nodeSua = timKiemMonHoc(t, maSua);
+                if (nodeSua != NULL) {
+                    Monhoc oldMH = nodeSua->mh;
+                    Monhoc editMH = nodeSua->mh;
+                    if (hienThiFormMonHoc(editMH, false)) {
+                        nodeSua->mh = editMH;
+                        undoStack.pushEdit(oldMH, editMH);
+                        needReloadData = true;
+                    }
+                }
+                else popupCanhBao("Loi: Khong tim thay Mon hoc " + maSua, false);
+            }
+            canTaiLaiDuLieu = true;
+        };
         while (!canTaiLaiDuLieu) {
             char c = _getch();
             if (c == -32 || c == 0) {
@@ -2031,32 +2188,24 @@ inline void quanLyMonHocToanDien(treeMH &t, DS_LTC &dsltc) {
                 else if (c == KEY_F1) {
                     Monhoc mhMoi;
                     if (hienThiFormMonHoc(mhMoi, true)) {
+                        veToanBoBang();
                         if (!insertMH(t, mhMoi)) {
                             popupCanhBao("Loi: Ma mon hoc da ton tai!", false);
                         } else {
+                            undoStack.pushAdd(mhMoi);
                             needReloadData = true;
                         }
                     }
                     canTaiLaiDuLieu = true;
                 }
-                else if (c == KEY_F2) {
-                    ghiFileMonHoc(t);
-                    popupThongBaoThanhCong("Da luu danh sach Mon hoc vao file thanh cong!");
-                    canTaiLaiDuLieu = true;
+                else if (c == KEY_F6) {
+                    thucHienLuu();
+                }
+                else if (c == KEY_F2) { // F2: Edit
+                    thucHienSuaMH();
                 }
                 else if (c == KEY_F3) {
-                    if (total == 0) {
-                        popupCanhBao("Danh sach mon hoc dang trong!", false);
-                    } else {
-                        string maSua = allMH[displayIdx[selectedIdx]].MAMH;
-                        treeMH nodeSua = timKiemMonHoc(t, maSua);
-                        if (nodeSua != NULL) {
-                            hienThiFormMonHoc(nodeSua->mh, false);
-                            needReloadData = true;
-                        }
-                        else popupCanhBao("Loi: Khong tim thay Mon hoc " + maSua, false);
-                    }
-                    canTaiLaiDuLieu = true;
+                    thucHienUndo();
                 }
                 else if (c == KEY_DEL) {
                     if (total == 0) {
@@ -2067,13 +2216,21 @@ inline void quanLyMonHocToanDien(treeMH &t, DS_LTC &dsltc) {
                         if (kiemTraMonHocDaMoLTC(dsltc, maXoa)) {
                             popupCanhBao("Loi: Mon hoc da mo Lop Tin Chi, khong the xoa!", false);
                         } else if (popupCanhBao("Chac chan xoa: " + tenXoa + " (" + maXoa + ") ?", true)) {
+                            Monhoc oldMH = allMH[displayIdx[selectedIdx]];
                             xoaNodeMonHoc(t, maXoa);
+                            undoStack.pushDelete(oldMH);
                             if (selectedIdx >= total - 1 && selectedIdx > 0) selectedIdx--;
                             needReloadData = true;
                         }
                     }
                     canTaiLaiDuLieu = true;
                 }
+            }
+            else if (c == 19) { // Ctrl+S: Save
+                thucHienLuu();
+            }
+            else if (c == 26) { // Ctrl+Z: Undo
+                thucHienUndo();
             } 
             else if (c == 8) { // Backspace
                 if (!searchQuery.empty()) {
@@ -2083,18 +2240,7 @@ inline void quanLyMonHocToanDien(treeMH &t, DS_LTC &dsltc) {
                 }
             }
             else if (c == KEY_ENTER) {
-                if (total == 0) {
-                    popupCanhBao("Danh sach mon hoc dang trong!", false);
-                } else {
-                    string maSua = allMH[displayIdx[selectedIdx]].MAMH;
-                    treeMH nodeSua = timKiemMonHoc(t, maSua);
-                    if (nodeSua != NULL) {
-                        hienThiFormMonHoc(nodeSua->mh, false);
-                        needReloadData = true;
-                    }
-                    else popupCanhBao("Loi: Khong tim thay Mon hoc " + maSua, false);
-                }
-                canTaiLaiDuLieu = true;
+                thucHienSuaMH();
             }
             else if (c == KEY_ESC) {
                 if (!searchQuery.empty()) {
@@ -2128,6 +2274,8 @@ inline void quanLyLopToanDien(DS_LOP &dslop) {
     
     const string searchFieldNames[] = { "ALL", "MALOP", "NAME" };
     const string sortNames[] = { "MALOP (ID)", "NAME (A-Z)" };
+
+    StackUndo<Lop> undoStack;
 
     clrscr();
 
@@ -2219,16 +2367,7 @@ inline void quanLyLopToanDien(DS_LOP &dslop) {
         cout << "  Matches: " << total << "/" << totalAll << "  " << string(10, ' ');
         
         // Viền trên bảng
-        SetColorAndBG(9, 0); 
-        gotoxy(x, y); 
-        cout << char(218) << string(5, (char)196) << char(194) << string(15, (char)196) << char(194) << string(35, (char)196) << char(191);
-        
-        gotoxy(x, y + 1);
-        cout << char(179) << " STT " << char(179) << " MA LOP        " << char(179) << " TEN LOP                           " << char(179);
-             
-        gotoxy(x, y + 2); 
-        cout << char(195) << string(5, (char)196) << char(197) << string(15, (char)196) << char(197) << string(35, (char)196) << char(180);
-        SetColorAndBG(7, 0);
+        int toaDoY = y + 3 + limit;
 
         auto veMotDong = [&](int r) {
             int i = firstVisible + r;
@@ -2257,46 +2396,83 @@ inline void quanLyLopToanDien(DS_LOP &dslop) {
             }
         };
 
-        for (int r = 0; r < limit; r++) {
-            veMotDong(r);
-        }
-        
-        // Vẽ thanh cuộn dọc trực quan
-        veThanhCuon(x + 60, y + 3, limit, total, firstVisible);
+        auto veToanBoBang = [&]() {
+            SetColorAndBG(9, 0);
+            gotoxy(x, y);
+            cout << char(218) << string(5, (char)196) << char(194) << string(15, (char)196) << char(194) << string(35, (char)196) << char(191);
 
-        // Viền dưới khép kín
-        int toaDoY = y + 3 + limit;
-        SetColorAndBG(9, 0);
-        gotoxy(x, toaDoY); 
-        cout << char(192) << string(5, (char)196) << char(193) << string(15, (char)196) << char(193) << string(35, (char)196) << char(217);
-        SetColorAndBG(7, 0);
+            gotoxy(x, y + 1);
+            cout << char(179) << " STT " << char(179) << " MA LOP        " << char(179) << " TEN LOP                           " << char(179);
+
+            gotoxy(x, y + 2);
+            cout << char(195) << string(5, (char)196) << char(197) << string(15, (char)196) << char(197) << string(35, (char)196) << char(180);
+            SetColorAndBG(7, 0);
+
+            for (int r = 0; r < limit; r++) {
+                veMotDong(r);
+            }
+            veThanhCuon(x + 60, y + 3, limit, total, firstVisible);
+
+            SetColorAndBG(9, 0);
+            gotoxy(x, toaDoY);
+            cout << char(192) << string(5, (char)196) << char(193) << string(15, (char)196) << char(193) << string(35, (char)196) << char(217);
+            SetColorAndBG(7, 0);
+        };
+
+        veToanBoBang();
         
-        // Dòng 1: Navigation Badges
-        gotoxy(x, toaDoY + 2); 
-        SetBGColor(15); SetColor(0); cout << " [ESC] Exit "; SetBGColor(0); cout << " ";
-        SetBGColor(15); SetColor(0); cout << " [F1] Add "; SetBGColor(0); cout << " ";
-        SetBGColor(15); SetColor(0); cout << " [F2] Save "; SetBGColor(0); cout << " ";
-        SetBGColor(15); SetColor(0); cout << " [F3/Enter] Edit "; SetBGColor(0); cout << " ";
-        SetBGColor(15); SetColor(0); cout << " [DEL] Delete "; SetBGColor(0); cout << " ";
-        SetBGColor(15); SetColor(0); cout << " [F4] Filter By "; SetBGColor(0); cout << " ";
-        SetBGColor(15); SetColor(0); cout << " [F5] Sort By "; SetBGColor(0);
-        SetColor(7);
-        
-        // Dòng 2: Action Details & Row Info
-        gotoxy(x, toaDoY + 3);
+        // Dòng 1: Data Actions (W1 = 58)
+        gotoxy(x, toaDoY + 2);
+        inBadge("[F1] Add", 14); cout << " ";
+        inBadge("[F2] Edit", 14); cout << " ";
+        inBadge("[DEL] Delete", 14); cout << " ";
+        inBadge("[F3] Undo", 13);
+
+        // Khoảng trống tách biệt giữa 2 hàng nút (Tránh dính ô trắng)
+        gotoxy(x, toaDoY + 3); cout << string(65, ' ');
+
+        // Dòng 2: Navigation & System (W2 = 58)
+        gotoxy(x, toaDoY + 4);
+        inBadge("[F4] Filter By", 14); cout << " ";
+        inBadge("[F5] Sort By", 14); cout << " ";
+        inBadge("[F6] Save", 14); cout << " ";
+        inBadge("[ESC] Exit", 13);
+
+        // Khoảng trống trước thanh trạng thái
+        gotoxy(x, toaDoY + 5); cout << string(65, ' ');
+
+        // Dòng 3: Action Details & Row Info
+        gotoxy(x, toaDoY + 6);
         SetColor(14); 
         cout << "[Up/Down]: Select Row   |   [Type to Search]   |   [Backspace]: Erase   |   Row: " 
              << (total == 0 ? 0 : selectedIdx + 1) << "/" << total << "                     "; 
         SetColor(7);
 
         auto capNhatRowInfo = [&]() {
-            gotoxy(x + 81, toaDoY + 3);
+            gotoxy(x + 81, toaDoY + 6);
             SetColor(14);
             cout << padRight(to_string(total == 0 ? 0 : selectedIdx + 1) + "/" + to_string(total), 10);
             SetColor(7);
         };
 
         bool canTaiLaiDuLieu = false;
+        auto thucHienSuaLop = [&]() {
+            if (total == 0) {
+                popupCanhBao("Danh sach lop dang trong!", false);
+            } else {
+                int originalIdx = timKiemLop(dslop, allLop[displayIdx[selectedIdx]].MALOP);
+                if (originalIdx != -1) {
+                    Lop oldLop = dslop.nodes[originalIdx];
+                    Lop editLop = dslop.nodes[originalIdx];
+                    if (hienThiFormLop(editLop, false)) {
+                        dslop.nodes[originalIdx].TENLOP = editLop.TENLOP;
+                        undoStack.pushEdit(oldLop, dslop.nodes[originalIdx]);
+                        needReloadData = true;
+                    }
+                }
+            }
+            canTaiLaiDuLieu = true;
+        };
         while (!canTaiLaiDuLieu) {
             char c = _getch();
             if (c == -32 || c == 0) {
@@ -2366,28 +2542,34 @@ inline void quanLyLopToanDien(DS_LOP &dslop) {
                 else if (c == KEY_F1) {
                     Lop lopMoi;
                     lopMoi.dssv = NULL;
+                    lopMoi.soSV = 0;
                     if (hienThiFormLop(lopMoi, true)) {
+                        veToanBoBang();
                         int res = themLop(dslop, lopMoi);
                         if (res == -1) popupCanhBao("Loi: Danh sach lop da day!", false);
                         else if (res == 0) popupCanhBao("Loi: Ma Lop da ton tai!", false);
-                        else needReloadData = true;
+                        else {
+                            undoStack.pushAdd(lopMoi);
+                            needReloadData = true;
+                        }
                     }
                     canTaiLaiDuLieu = true;
                 }
-                else if (c == KEY_F2) {
+                else if (c == KEY_F6) { // F6: Save
                     ghiFileLop(dslop);
                     popupThongBaoThanhCong("Da luu danh sach Lop vao file thanh cong!");
                     canTaiLaiDuLieu = true;
                 }
-                else if (c == KEY_F3) {
-                    if (total == 0) {
-                        popupCanhBao("Danh sach lop dang trong!", false);
+                else if (c == KEY_F2) { // F2: Edit
+                    thucHienSuaLop();
+                }
+                else if (c == KEY_F3) { // F3: Undo
+                    string msg;
+                    if (thucHienUndoLop(dslop, undoStack, msg)) {
+                        popupThongBaoThanhCong(msg);
+                        needReloadData = true;
                     } else {
-                        int originalIdx = timKiemLop(dslop, allLop[displayIdx[selectedIdx]].MALOP);
-                        if (originalIdx != -1) {
-                            hienThiFormLop(dslop.nodes[originalIdx], false);
-                            needReloadData = true;
-                        }
+                        popupCanhBao(msg, false);
                     }
                     canTaiLaiDuLieu = true;
                 }
@@ -2401,7 +2583,9 @@ inline void quanLyLopToanDien(DS_LOP &dslop) {
                             if (lopCoSinhVien(dslop, originalIdx)) {
                                 popupCanhBao("Loi: Lop dang co sinh vien, khong the xoa!", false);
                             } else if (popupCanhBao("Chac chan xoa Lop: " + maXoa + " ?", true)) {
+                                Lop oldLop = dslop.nodes[originalIdx];
                                 xoaLop(dslop, originalIdx);
+                                undoStack.pushDelete(oldLop);
                                 if (selectedIdx >= total - 1 && selectedIdx > 0) selectedIdx--;
                                 needReloadData = true;
                             }
@@ -2409,6 +2593,21 @@ inline void quanLyLopToanDien(DS_LOP &dslop) {
                     }
                     canTaiLaiDuLieu = true;
                 }
+            }
+            else if (c == 19) { // Ctrl+S: Save
+                ghiFileLop(dslop);
+                popupThongBaoThanhCong("Da luu danh sach Lop vao file thanh cong!");
+                canTaiLaiDuLieu = true;
+            }
+            else if (c == 26) { // Ctrl+Z: Undo
+                string msg;
+                if (thucHienUndoLop(dslop, undoStack, msg)) {
+                    popupThongBaoThanhCong(msg);
+                    needReloadData = true;
+                } else {
+                    popupCanhBao(msg, false);
+                }
+                canTaiLaiDuLieu = true;
             } 
             else if (c == 8) { // Backspace
                 if (!searchQuery.empty()) {
@@ -2418,16 +2617,7 @@ inline void quanLyLopToanDien(DS_LOP &dslop) {
                 }
             }
             else if (c == KEY_ENTER) {
-                if (total == 0) {
-                    popupCanhBao("Danh sach lop dang trong!", false);
-                } else {
-                    int originalIdx = timKiemLop(dslop, allLop[displayIdx[selectedIdx]].MALOP);
-                    if (originalIdx != -1) {
-                        hienThiFormLop(dslop.nodes[originalIdx], false);
-                        needReloadData = true;
-                    }
-                }
-                canTaiLaiDuLieu = true;
+                thucHienSuaLop();
             }
             else if (c == KEY_ESC) {
                 if (!searchQuery.empty()) {
@@ -2471,6 +2661,8 @@ inline void quanLySinhVienToanDien(DS_LOP &dslop, DS_LTC &dsltc) {
     const string searchFieldNames[] = { "ALL", "MASV", "NAME", "PHAI", "PHONE" };
     const string sortNames[] = { "TEN (Name)", "MASV (ID)", "PHAI (Gender)", "PHONE (SDT)" };
 
+    StackUndo<Sinhvien> undoStack;
+
     clrscr();
 
     // Cache dữ liệu gốc và mảng chỉ số hiển thị (Pipeline tìm kiếm & lọc tối ưu)
@@ -2486,8 +2678,7 @@ inline void quanLySinhVienToanDien(DS_LOP &dslop, DS_LTC &dsltc) {
         if (needReloadData) {
             delete[] allSV;
             delete[] displayIdx;
-            totalAll = 0;
-            for (PTRSV p = dslop.nodes[indexLop].dssv; p != NULL; p = p->next) totalAll++;
+            totalAll = dslop.nodes[indexLop].soSV;
             allSV = (totalAll > 0) ? new Sinhvien[totalAll] : nullptr;
             displayIdx = (totalAll > 0) ? new int[totalAll] : nullptr;
             int k = 0;
@@ -2582,22 +2773,7 @@ inline void quanLySinhVienToanDien(DS_LOP &dslop, DS_LTC &dsltc) {
         cout << "  Matches: " << total << "/" << totalAll << "  " << string(10, ' ');
         
         // Viền trên bảng
-        SetColorAndBG(9, 0); 
-        gotoxy(x, y); 
-        cout << char(218) << string(5, (char)196) << char(194) << string(15, (char)196) << char(194) 
-             << string(35, (char)196) << char(194) << string(10, (char)196) << char(194) 
-             << string(15, (char)196) << char(191);
-        
-        gotoxy(x, y + 1);
-        cout << char(179) << " STT " << char(179) << " MA SV         " 
-             << char(179) << " HO VA TEN                         " 
-             << char(179) << " PHAI     " << char(179) << " SO DT         " << char(179);
-             
-        gotoxy(x, y + 2); 
-        cout << char(195) << string(5, (char)196) << char(197) << string(15, (char)196) << char(197) 
-             << string(35, (char)196) << char(197) << string(10, (char)196) << char(197) 
-             << string(15, (char)196) << char(180);
-        SetColorAndBG(7, 0);
+        int toaDoY = y + 3 + limit;
 
         auto veMotDong = [&](int r) {
             int i = firstVisible + r;
@@ -2634,48 +2810,112 @@ inline void quanLySinhVienToanDien(DS_LOP &dslop, DS_LTC &dsltc) {
             }
         };
 
-        for (int r = 0; r < limit; r++) {
-            veMotDong(r);
-        }
-        
-        // Vẽ thanh cuộn dọc trực quan
-        veThanhCuon(x + 87, y + 3, limit, total, firstVisible);
+        auto veToanBoBang = [&]() {
+            SetColorAndBG(9, 0);
+            gotoxy(x, y);
+            cout << char(218) << string(5, (char)196) << char(194) << string(15, (char)196) << char(194)
+                 << string(35, (char)196) << char(194) << string(10, (char)196) << char(194)
+                 << string(15, (char)196) << char(191);
 
-        // Viền dưới khép kín
-        int toaDoY = y + 3 + limit;
-        SetColorAndBG(9, 0);
-        gotoxy(x, toaDoY); 
-        cout << char(192) << string(5, (char)196) << char(193) << string(15, (char)196) << char(193) 
-             << string(35, (char)196) << char(193) << string(10, (char)196) << char(193) 
-             << string(15, (char)196) << char(217);
-        SetColorAndBG(7, 0);
+            gotoxy(x, y + 1);
+            cout << char(179) << " STT " << char(179) << " MA SV         "
+                 << char(179) << " HO VA TEN                         "
+                 << char(179) << " PHAI     " << char(179) << " SO DT         " << char(179);
+
+            gotoxy(x, y + 2);
+            cout << char(195) << string(5, (char)196) << char(197) << string(15, (char)196) << char(197)
+                 << string(35, (char)196) << char(197) << string(10, (char)196) << char(197)
+                 << string(15, (char)196) << char(180);
+            SetColorAndBG(7, 0);
+
+            for (int r = 0; r < limit; r++) {
+                veMotDong(r);
+            }
+            veThanhCuon(x + 87, y + 3, limit, total, firstVisible);
+
+            SetColorAndBG(9, 0);
+            gotoxy(x, toaDoY);
+            cout << char(192) << string(5, (char)196) << char(193) << string(15, (char)196) << char(193)
+                 << string(35, (char)196) << char(193) << string(10, (char)196) << char(193)
+                 << string(15, (char)196) << char(217);
+            SetColorAndBG(7, 0);
+        };
+
+        veToanBoBang();
         
-        // Dòng 1: Navigation Badges
-        gotoxy(x, toaDoY + 2); 
-        SetBGColor(15); SetColor(0); cout << " [ESC] Exit "; SetBGColor(0); cout << " ";
-        SetBGColor(15); SetColor(0); cout << " [F1] Add "; SetBGColor(0); cout << " ";
-        SetBGColor(15); SetColor(0); cout << " [F2] Save "; SetBGColor(0); cout << " ";
-        SetBGColor(15); SetColor(0); cout << " [F3/Enter] Edit "; SetBGColor(0); cout << " ";
-        SetBGColor(15); SetColor(0); cout << " [DEL] Delete "; SetBGColor(0); cout << " ";
-        SetBGColor(15); SetColor(0); cout << " [F4] Filter By "; SetBGColor(0); cout << " ";
-        SetBGColor(15); SetColor(0); cout << " [F5] Sort By "; SetBGColor(0);
-        SetColor(7);
-        
-        // Dòng 2: Action Details & Row Info
-        gotoxy(x, toaDoY + 3);
+        // Dòng 1: Data Actions (W1 = 84)
+        gotoxy(x, toaDoY + 2);
+        inBadge("[F1] Add", 21); cout << " ";
+        inBadge("[F2] Edit", 20); cout << " ";
+        inBadge("[DEL] Delete", 20); cout << " ";
+        inBadge("[F3] Undo", 20);
+
+        // Khoảng trống tách biệt giữa 2 hàng nút (Tránh dính ô trắng)
+        gotoxy(x, toaDoY + 3); cout << string(90, ' ');
+
+        // Dòng 2: Navigation & System (W2 = 84)
+        gotoxy(x, toaDoY + 4);
+        inBadge("[F4] Filter By", 21); cout << " ";
+        inBadge("[F5] Sort By", 20); cout << " ";
+        inBadge("[F6] Save", 20); cout << " ";
+        inBadge("[ESC] Exit", 20);
+
+        // Khoảng trống trước thanh trạng thái
+        gotoxy(x, toaDoY + 5); cout << string(90, ' ');
+
+        // Dòng 3: Action Details & Row Info
+        gotoxy(x, toaDoY + 6);
         SetColor(14); 
         cout << "[Up/Down]: Select Row   |   [Type to Search]   |   [Backspace]: Erase   |   Row: " 
              << (total == 0 ? 0 : selectedIdx + 1) << "/" << total << "                     "; 
         SetColor(7);
 
         auto capNhatRowInfo = [&]() {
-            gotoxy(x + 81, toaDoY + 3);
+            gotoxy(x + 81, toaDoY + 6);
             SetColor(14);
             cout << padRight(to_string(total == 0 ? 0 : selectedIdx + 1) + "/" + to_string(total), 10);
             SetColor(7);
         };
 
         bool canTaiLaiDuLieu = false;
+        auto thucHienLuuSV = [&]() {
+            ghiFileLop(dslop);
+            popupThongBaoThanhCong("Da luu danh sach Sinh vien vao file thanh cong!");
+            canTaiLaiDuLieu = true;
+        };
+        auto thucHienUndoSV = [&]() {
+            string msg;
+            if (thucHienUndoSinhVien(dslop, undoStack, msg)) {
+                popupThongBaoThanhCong(msg);
+                needReloadData = true;
+            } else {
+                popupCanhBao(msg, false);
+            }
+            canTaiLaiDuLieu = true;
+        };
+        auto thucHienSuaSV = [&]() {
+            if (total == 0) {
+                popupCanhBao("Danh sach sinh vien dang trong!", false);
+            } else {
+                string maSua = allSV[displayIdx[selectedIdx]].MASV;
+                PTRSV pSua = timKiemSinhVienTrongLop(dslop.nodes[indexLop].dssv, maSua);
+                if (pSua != NULL) {
+                    Sinhvien oldSV = pSua->sv;
+                    Sinhvien editSV = pSua->sv;
+                    if (hienThiFormSinhVien(editSV, false)) {
+                        pSua->sv = editSV;
+                        if (oldSV.TEN != editSV.TEN || oldSV.HO != editSV.HO) {
+                            sapXepSinhVien(dslop.nodes[indexLop].dssv);
+                        }
+                        undoStack.pushEdit(oldSV, editSV, maLop);
+                        needReloadData = true;
+                    }
+                } else {
+                    popupCanhBao("Loi: SV khong ton tai trong Lop nay!", false);
+                }
+            }
+            canTaiLaiDuLieu = true;
+        };
         while (!canTaiLaiDuLieu) {
             char c = _getch();
             if (c == -32 || c == 0) {
@@ -2746,35 +2986,26 @@ inline void quanLySinhVienToanDien(DS_LOP &dslop, DS_LTC &dsltc) {
                     while (true) {
                         Sinhvien svMoi;
                         if (!hienThiFormSinhVien(svMoi, true)) break;
+                        veToanBoBang();
                         if (svMoi.MASV.empty()) break;
                         if (kiemTraSinhVienTonTai(dslop, svMoi.MASV)) {
                             popupCanhBao("Loi: Ma SV da ton tai trong he thong!", false);
                         } else {
-                            insertSinhVien(dslop.nodes[indexLop].dssv, svMoi);
+                            insertSinhVien(dslop.nodes[indexLop], svMoi);
+                            undoStack.pushAdd(svMoi, maLop);
                             needReloadData = true;
                         }
                     }
                     canTaiLaiDuLieu = true;
                 }
-                else if (c == KEY_F2) {
-                    ghiFileLop(dslop);
-                    popupThongBaoThanhCong("Da luu danh sach Sinh vien vao file thanh cong!");
-                    canTaiLaiDuLieu = true;
+                else if (c == KEY_F6) { // F6: Save
+                    thucHienLuuSV();
                 }
-                else if (c == KEY_F3) {
-                    if (total == 0) {
-                        popupCanhBao("Danh sach sinh vien dang trong!", false);
-                    } else {
-                        string maSua = allSV[displayIdx[selectedIdx]].MASV;
-                        PTRSV pSua = timKiemSinhVienTrongLop(dslop.nodes[indexLop].dssv, maSua);
-                        if (pSua != NULL) {
-                            hienThiFormSinhVien(pSua->sv, false);
-                            needReloadData = true;
-                        } else {
-                            popupCanhBao("Loi: SV khong ton tai trong Lop nay!", false);
-                        }
-                    }
-                    canTaiLaiDuLieu = true;
+                else if (c == KEY_F2) { // F2: Edit
+                    thucHienSuaSV();
+                }
+                else if (c == KEY_F3) { // F3: Undo
+                    thucHienUndoSV();
                 }
                 else if (c == KEY_DEL) {
                     if (total == 0) {
@@ -2785,14 +3016,22 @@ inline void quanLySinhVienToanDien(DS_LOP &dslop, DS_LTC &dsltc) {
                         if (kiemTraSinhVienDaDangKyLTCNaoChua(dsltc, maXoa)) {
                             popupCanhBao("Loi: Sinh vien da dang ky Lop Tin Chi, khong the xoa!", false);
                         } else if (popupCanhBao("Chac chan xoa SV " + tenXoa + " (" + maXoa + ") ?", true)) {
-                            xoaSinhVienKhoiLop(dslop.nodes[indexLop].dssv, maXoa);
+                            Sinhvien oldSV = allSV[displayIdx[selectedIdx]];
+                            xoaSinhVienKhoiLop(dslop.nodes[indexLop], maXoa);
+                            undoStack.pushDelete(oldSV, maLop);
                             if (selectedIdx >= total - 1 && selectedIdx > 0) selectedIdx--;
                             needReloadData = true;
                         }
                     }
                     canTaiLaiDuLieu = true;
                 }
-            } 
+            }
+            else if (c == 19) { // Ctrl+S: Save
+                thucHienLuuSV();
+            }
+            else if (c == 26) { // Ctrl+Z: Undo
+                thucHienUndoSV();
+            }
             else if (c == 8) { // Backspace
                 if (!searchQuery.empty()) {
                     searchQuery.pop_back();
@@ -2801,19 +3040,7 @@ inline void quanLySinhVienToanDien(DS_LOP &dslop, DS_LTC &dsltc) {
                 }
             }
             else if (c == KEY_ENTER) {
-                if (total == 0) {
-                    popupCanhBao("Danh sach sinh vien dang trong!", false);
-                } else {
-                    string maSua = allSV[displayIdx[selectedIdx]].MASV;
-                    PTRSV pSua = timKiemSinhVienTrongLop(dslop.nodes[indexLop].dssv, maSua);
-                    if (pSua != NULL) {
-                        hienThiFormSinhVien(pSua->sv, false);
-                        needReloadData = true;
-                    } else {
-                        popupCanhBao("Loi: SV khong ton tai trong Lop nay!", false);
-                    }
-                }
-                canTaiLaiDuLieu = true;
+                thucHienSuaSV();
             }
             else if (c == KEY_ESC) {
                 if (!searchQuery.empty()) {
@@ -2842,28 +3069,74 @@ inline void quanLyLopTinChiToanDien(DS_LTC &dsltc, treeMH dsmh) {
     int firstVisible = 0;
     
     string searchQuery = "";
-    int searchField = 0; // 0: ALL, 1: MALTC, 2: MAMH, 3: NK, 4: HK, 5: NHOM
-    int sortMode = 0;    // 0: MALTC, 1: MAMH, 2: NK, 3: HK
+    int searchField = 0; // 0: ALL, 1: MALTC, 2: MAMH, 3: NK, 4: HK, 5: NHOM, 6: ACTIVE
+    int sortMode = 0;    // 0: MALTC, 1: MAMH, 2: NK, 3: HK, 4: DA DK, 5: ACTIVE, 6: STATUS
     
-    const string searchFieldNames[] = { "ALL", "MALTC", "MAMH", "NK", "HK", "NHOM" };
-    const string sortNames[] = { "MALTC (ID)", "MAMH (A-Z)", "NIEN KHOA", "HOC KY" };
+    const string searchFieldNames[] = { "ALL", "MALTC", "MAMH", "NK", "HK", "NHOM", "ACTIVE" };
+    const string sortNames[] = { "MALTC (ID)", "MAMH (A-Z)", "NIEN KHOA", "HOC KY", "DA DK (Asc)", "HOAT DONG", "STATUS" };
+
+    StackUndo<Loptinchi> undoStack;
 
     clrscr();
 
     while (true) {
-        int totalValid = demLTCHoatDong(dsltc);
+        int totalValid = 0;
+        int soDangMo = 0;
+        for (int i = 0; i < dsltc.n; i++) {
+            if (dsltc.nodes[i] != NULL) {
+                totalValid++;
+                if (ltcDangMoDangKy(dsltc.nodes[i])) soDangMo++;
+            }
+        }
         Loptinchi** allLTC = (totalValid > 0) ? new Loptinchi*[totalValid] : nullptr;
         if (totalValid > 0) {
-            layDanhSachLTCHoatDong(dsltc, allLTC);
+            int k = 0;
+            for (int i = 0; i < dsltc.n; i++) {
+                if (dsltc.nodes[i] != NULL) allLTC[k++] = dsltc.nodes[i];
+            }
         }
 
         // Sắp xếp allLTC theo sortMode bằng QuickSort O(N log N)
         if (totalValid > 1) {
             quickSort(allLTC, 0, totalValid - 1, [sortMode](const Loptinchi* a, const Loptinchi* b) {
                 switch (sortMode) {
-                    case 1: return a->MAMH < b->MAMH;
-                    case 2: return a->NIENKHOA < b->NIENKHOA;
-                    case 3: return a->HOCKY < b->HOCKY;
+                    case 1:
+                        if (a->MAMH != b->MAMH) return a->MAMH < b->MAMH;
+                        if (a->NIENKHOA != b->NIENKHOA) return a->NIENKHOA < b->NIENKHOA;
+                        if (a->HOCKY != b->HOCKY) return a->HOCKY < b->HOCKY;
+                        return a->NHOM < b->NHOM;
+                    case 2:
+                        if (a->NIENKHOA != b->NIENKHOA) return a->NIENKHOA < b->NIENKHOA;
+                        if (a->HOCKY != b->HOCKY) return a->HOCKY < b->HOCKY;
+                        if (a->MAMH != b->MAMH) return a->MAMH < b->MAMH;
+                        return a->NHOM < b->NHOM;
+                    case 3:
+                        if (a->HOCKY != b->HOCKY) return a->HOCKY < b->HOCKY;
+                        if (a->NIENKHOA != b->NIENKHOA) return a->NIENKHOA < b->NIENKHOA;
+                        if (a->MAMH != b->MAMH) return a->MAMH < b->MAMH;
+                        return a->NHOM < b->NHOM;
+                    case 4:
+                        if (a->soSVDK != b->soSVDK) return a->soSVDK < b->soSVDK;
+                        return a->MALOPTC < b->MALOPTC;
+                    case 5: {
+                        int ra = a->HUYLOP ? 2 : (a->dangMo ? 0 : 1);
+                        int rb = b->HUYLOP ? 2 : (b->dangMo ? 0 : 1);
+                        if (ra != rb) return ra < rb;
+                        return a->MALOPTC < b->MALOPTC;
+                    }
+                    case 6: {
+                        auto rankStatus = [](const Loptinchi* l) {
+                            if (l->HUYLOP) return 3;
+                            if (l->soSVDK < l->SOSVMIN) return 0;
+                            if (l->soSVDK >= l->SOSVMAX) return 2;
+                            return 1;
+                        };
+                        int sa = rankStatus(a);
+                        int sb = rankStatus(b);
+                        if (sa != sb) return sa < sb;
+                        if (a->soSVDK != b->soSVDK) return a->soSVDK < b->soSVDK;
+                        return a->MALOPTC < b->MALOPTC;
+                    }
                     case 0:
                     default:
                         return a->MALOPTC < b->MALOPTC;
@@ -2888,6 +3161,7 @@ inline void quanLyLopTinChiToanDien(DS_LTC &dsltc, treeMH dsmh) {
             string sNK = ltc->NIENKHOA; for (char &ch : sNK) ch = tolower(static_cast<unsigned char>(ch));
             string sHK = to_string(ltc->HOCKY);
             string sNhom = to_string(ltc->NHOM);
+            string sActive = ltc->HUYLOP ? "da huy cancelled" : (ltc->dangMo ? "dang mo active" : "ket thuc closed");
 
             bool match = false;
             switch (searchField) {
@@ -2896,13 +3170,15 @@ inline void quanLyLopTinChiToanDien(DS_LTC &dsltc, treeMH dsmh) {
                 case 3: match = (sNK.find(q) != string::npos); break;
                 case 4: match = (sHK.find(q) != string::npos); break;
                 case 5: match = (sNhom.find(q) != string::npos); break;
+                case 6: match = (sActive.find(q) != string::npos); break;
                 case 0:
                 default:
                     match = (sMALTC.find(q) != string::npos) ||
                             (sMAMH.find(q) != string::npos) ||
                             (sNK.find(q) != string::npos) ||
                             (sHK.find(q) != string::npos) ||
-                            (sNhom.find(q) != string::npos);
+                            (sNhom.find(q) != string::npos) ||
+                            (sActive.find(q) != string::npos);
                     break;
             }
             if (match) displayLTC[total++] = ltc;
@@ -2923,7 +3199,7 @@ inline void quanLyLopTinChiToanDien(DS_LTC &dsltc, treeMH dsmh) {
 
         // Dòng 1: Tiêu đề danh sách
         gotoxy(x, 1); SetColor(11); 
-        cout << "CREDIT CLASS MANAGEMENT [Total: " << totalValid << " Classes]" << string(30, ' ');
+        cout << "CREDIT CLASS MANAGEMENT [Total: " << totalValid << " | Active: " << soDangMo << "]" << string(30, ' ');
         SetColor(7);
 
         // Dòng 2: Thanh Toolbar Tìm kiếm & Sắp xếp
@@ -2938,29 +3214,7 @@ inline void quanLyLopTinChiToanDien(DS_LTC &dsltc, treeMH dsmh) {
         SetColorAndBG(7, 0); 
         cout << "  Matches: " << total << "/" << totalValid << "  " << string(10, ' ');
 
-        // Viền trên bảng (STT: 5, MALTC: 8, MAMH: 13, NK: 11, HK: 5, NHOM: 6, MIN: 5, MAX: 5, DADK: 7, STATUS: 19)
-        SetColorAndBG(9, 0); 
-        gotoxy(x, y); 
-        cout << char(218) << string(5, (char)196) << char(194) << string(8, (char)196) << char(194) 
-             << string(13, (char)196) << char(194) << string(11, (char)196) << char(194) 
-             << string(5, (char)196) << char(194) << string(6, (char)196) << char(194) 
-             << string(5, (char)196) << char(194) << string(5, (char)196) << char(194) 
-             << string(7, (char)196) << char(194) << string(19, (char)196) << char(191);
-        
-        // Header
-        gotoxy(x, y + 1);
-        cout << char(179) << " STT " << char(179) << " MA LTC " << char(179) << " MA MON HOC  " 
-             << char(179) << " NIEN KHOA " << char(179) << " HK  " << char(179) << " NHOM " 
-             << char(179) << " MIN " << char(179) << " MAX " << char(179) << " DA DK " << char(179) << "      STATUS       " << char(179);
-             
-        // Viền giữa
-        gotoxy(x, y + 2); 
-        cout << char(195) << string(5, (char)196) << char(197) << string(8, (char)196) << char(197) 
-             << string(13, (char)196) << char(197) << string(11, (char)196) << char(197) 
-             << string(5, (char)196) << char(197) << string(6, (char)196) << char(197) 
-             << string(5, (char)196) << char(197) << string(5, (char)196) << char(197) 
-             << string(7, (char)196) << char(197) << string(19, (char)196) << char(180);
-        SetColorAndBG(7, 0);
+        int toaDoY = y + 3 + limit;
 
         auto veMotDong = [&](int r) {
             int i = firstVisible + r;
@@ -2969,7 +3223,7 @@ inline void quanLyLopTinChiToanDien(DS_LTC &dsltc, treeMH dsmh) {
                 bool isSel = (i == selectedIdx);
                 WORD textCol = isSel ? 0 : 7;
                 WORD bgCol = isSel ? 14 : 0;
-                int daDK = demSinhVienDangKy(displayLTC[i]->dssvdk);
+                int daDK = displayLTC[i]->soSVDK;
 
                 SetColorAndBG(9, 0); cout << char(179);
                 SetColorAndBG(textCol, bgCol); cout << padCenter(to_string(i + 1), 5);
@@ -3005,16 +3259,27 @@ inline void quanLyLopTinChiToanDien(DS_LTC &dsltc, treeMH dsmh) {
                 }
                 cout << padCenter(to_string(daDK), 7);
 
+                // Cột HOAT DONG: phân biệt còn mở trong kỳ vs đã kết thúc vs đã hủy
                 SetColorAndBG(9, 0); cout << char(179);
                 if (displayLTC[i]->HUYLOP) {
-                    SetColorAndBG(isSel ? 4 : 12, bgCol); cout << padCenter("[DA HUY LOP]", 19);
-                } else if (daDK < displayLTC[i]->SOSVMIN) {
-                    string sThieu = "[THIEU SV: " + to_string(daDK) + "/" + to_string(displayLTC[i]->SOSVMIN) + "]";
-                    SetColorAndBG(isSel ? 6 : 14, bgCol); cout << padCenter(sThieu, 19);
-                } else if (daDK >= displayLTC[i]->SOSVMAX) {
-                    SetColorAndBG(isSel ? 1 : 11, bgCol); cout << padCenter("[DA DAY SV]", 19);
+                    SetColorAndBG(isSel ? 4 : 12, bgCol); cout << padCenter("[DA HUY]", 13);
+                } else if (displayLTC[i]->dangMo) {
+                    SetColorAndBG(isSel ? 2 : 10, bgCol); cout << padCenter("[DANG MO]", 13);
                 } else {
-                    SetColorAndBG(isSel ? 2 : 10, bgCol); cout << padCenter("[HOP LE]", 19);
+                    SetColorAndBG(isSel ? 8 : 8, bgCol); cout << padCenter("[KET THUC]", 13);
+                }
+
+                // Cột STATUS (tình trạng sĩ số / hủy lớp)
+                SetColorAndBG(9, 0); cout << char(179);
+                if (displayLTC[i]->HUYLOP) {
+                    SetColorAndBG(isSel ? 4 : 12, bgCol); cout << padCenter("[DA HUY LOP]", 17);
+                } else if (daDK < displayLTC[i]->SOSVMIN) {
+                    string sThieu = "[THIEU " + to_string(daDK) + "/" + to_string(displayLTC[i]->SOSVMIN) + "]";
+                    SetColorAndBG(isSel ? 6 : 14, bgCol); cout << padCenter(sThieu, 17);
+                } else if (daDK >= displayLTC[i]->SOSVMAX) {
+                    SetColorAndBG(isSel ? 1 : 11, bgCol); cout << padCenter("[DA DAY SV]", 17);
+                } else {
+                    SetColorAndBG(isSel ? 2 : 10, bgCol); cout << padCenter("[HOP LE]", 17);
                 }
 
                 SetColorAndBG(9, 0); cout << char(179);
@@ -3025,56 +3290,138 @@ inline void quanLyLopTinChiToanDien(DS_LTC &dsltc, treeMH dsmh) {
                      << char(179) << string(13, ' ') << char(179) << string(11, ' ') 
                      << char(179) << string(5, ' ') << char(179) << string(6, ' ') 
                      << char(179) << string(5, ' ') << char(179) << string(5, ' ') 
-                     << char(179) << string(7, ' ') << char(179) << string(19, ' ') << char(179);
+                     << char(179) << string(7, ' ') << char(179) << string(13, ' ') << char(179) << string(17, ' ') << char(179);
                 SetColorAndBG(7, 0);
             }
         };
 
-        for (int r = 0; r < limit; r++) {
-            veMotDong(r);
-        }
-        
-        // Vẽ thanh cuộn dọc trực quan
-        veThanhCuon(x + 96, y + 3, limit, total, firstVisible);
+        auto veToanBoBang = [&]() {
+            // Viền trên bảng (5, 8, 13, 11, 5, 6, 5, 5, 7, 13, 17 -> Tổng = 107 cột)
+            SetColorAndBG(9, 0);
+            gotoxy(x, y);
+            cout << char(218) << string(5, (char)196) << char(194) << string(8, (char)196) << char(194)
+                 << string(13, (char)196) << char(194) << string(11, (char)196) << char(194)
+                 << string(5, (char)196) << char(194) << string(6, (char)196) << char(194)
+                 << string(5, (char)196) << char(194) << string(5, (char)196) << char(194)
+                 << string(7, (char)196) << char(194) << string(13, (char)196) << char(194) << string(17, (char)196) << char(191);
 
-        // Viền dưới khép kín
-        int toaDoY = y + 3 + limit;
-        SetColorAndBG(9, 0);
-        gotoxy(x, toaDoY); 
-        cout << char(192) << string(5, (char)196) << char(193) << string(8, (char)196) << char(193) 
-             << string(13, (char)196) << char(193) << string(11, (char)196) << char(193) 
-             << string(5, (char)196) << char(193) << string(6, (char)196) << char(193) 
-             << string(5, (char)196) << char(193) << string(5, (char)196) << char(193) 
-             << string(7, (char)196) << char(193) << string(19, (char)196) << char(217);
-        SetColorAndBG(7, 0);
+            // Header
+            gotoxy(x, y + 1);
+            cout << char(179) << " STT " << char(179) << " MA LTC " << char(179) << " MA MON HOC  "
+                 << char(179) << " NIEN KHOA " << char(179) << " HK  " << char(179) << " NHOM "
+                 << char(179) << " MIN " << char(179) << " MAX " << char(179) << " DA DK " << char(179)
+                 << "  HOAT DONG  " << char(179) << "     STATUS      " << char(179);
+
+            // Viền giữa
+            gotoxy(x, y + 2);
+            cout << char(195) << string(5, (char)196) << char(197) << string(8, (char)196) << char(197)
+                 << string(13, (char)196) << char(197) << string(11, (char)196) << char(197)
+                 << string(5, (char)196) << char(197) << string(6, (char)196) << char(197)
+                 << string(5, (char)196) << char(197) << string(5, (char)196) << char(197)
+                 << string(7, (char)196) << char(197) << string(13, (char)196) << char(197) << string(17, (char)196) << char(180);
+            SetColorAndBG(7, 0);
+
+            for (int r = 0; r < limit; r++) {
+                veMotDong(r);
+            }
+
+            // Vẽ thanh cuộn dọc trực quan
+            veThanhCuon(x + 108, y + 3, limit, total, firstVisible);
+
+            // Viền dưới khép kín
+            SetColorAndBG(9, 0);
+            gotoxy(x, toaDoY);
+            cout << char(192) << string(5, (char)196) << char(193) << string(8, (char)196) << char(193)
+                 << string(13, (char)196) << char(193) << string(11, (char)196) << char(193)
+                 << string(5, (char)196) << char(193) << string(6, (char)196) << char(193)
+                 << string(5, (char)196) << char(193) << string(5, (char)196) << char(193)
+                 << string(7, (char)196) << char(193) << string(13, (char)196) << char(193) << string(17, (char)196) << char(217);
+            SetColorAndBG(7, 0);
+        };
+
+        veToanBoBang();
         
-        // Dòng 1: Navigation Badges
-        gotoxy(x, toaDoY + 2); 
-        SetBGColor(15); SetColor(0); cout << " [ESC] Exit "; SetBGColor(0); cout << " ";
-        SetBGColor(15); SetColor(0); cout << " [F1] Add "; SetBGColor(0); cout << " ";
-        SetBGColor(15); SetColor(0); cout << " [F2] Save "; SetBGColor(0); cout << " ";
-        SetBGColor(15); SetColor(0); cout << " [F3/Enter] Edit "; SetBGColor(0); cout << " ";
-        SetBGColor(15); SetColor(0); cout << " [DEL] Delete "; SetBGColor(0); cout << " ";
-        SetBGColor(15); SetColor(0); cout << " [F4] Filter By "; SetBGColor(0); cout << " ";
-        SetBGColor(15); SetColor(0); cout << " [F5] Sort By "; SetBGColor(0); cout << " ";
-        SetBGColor(15); SetColor(0); cout << " [F8] Course List "; SetBGColor(0);
-        SetColor(7);
-        
-        // Dòng 2: Action Details & Row Info
-        gotoxy(x, toaDoY + 3);
+        // Dòng 1: Data Actions (W1 = 107)
+        gotoxy(x, toaDoY + 2);
+        inBadge("[F1] Add", 20); cout << " ";
+        inBadge("[F2] Edit", 21); cout << " ";
+        inBadge("[DEL] Delete", 21); cout << " ";
+        inBadge("[F3] Undo", 21); cout << " ";
+        inBadge("[F6] Save", 20);
+
+        // Khoảng trống tách biệt giữa 2 hàng nút (Tránh dính ô trắng)
+        gotoxy(x, toaDoY + 3); cout << string(108, ' ');
+
+        // Dòng 2: Navigation & System (W2 = 107)
+        gotoxy(x, toaDoY + 4);
+        inBadge("[F4] Filter", 15); cout << " ";
+        inBadge("[F5] Sort", 15); cout << " ";
+        inBadge("[F7] Open/Close", 19); cout << " ";
+        inBadge("[F8] Course List", 19); cout << " ";
+        inBadge("[F9] Auto Cancel", 20); cout << " ";
+        inBadge("[ESC] Exit", 14);
+
+        // Khoảng trống trước thanh trạng thái
+        gotoxy(x, toaDoY + 5); cout << string(108, ' ');
+
+        // Dòng 3: Action Details & Row Info
+        gotoxy(x, toaDoY + 6);
         SetColor(14); 
-        cout << "[Up/Down]: Select Row   |   [Type to Search]   |   [Backspace]: Erase   |   Row: " 
+        cout << "[Up/Down]: Select Row  |  [F7]: Toggle Active  |  [Type to Search]  |  Row: " 
              << (total == 0 ? 0 : selectedIdx + 1) << "/" << total << "                     "; 
         SetColor(7);
 
         auto capNhatRowInfo = [&]() {
-            gotoxy(x + 81, toaDoY + 3);
+            gotoxy(x + 76, toaDoY + 6);
             SetColor(14);
-            cout << padRight(to_string(total == 0 ? 0 : selectedIdx + 1) + "/" + to_string(total), 10);
+            cout << padRight(to_string(total == 0 ? 0 : selectedIdx + 1) + "/" + to_string(total), 12);
             SetColor(7);
         };
 
         bool canTaiLaiDuLieu = false;
+        auto xuLyLuuLTC = [&]() {
+            ghiFileLTC(dsltc);
+            popupThongBaoThanhCong("Da luu danh sach Lop Tin Chi vao file thanh cong!");
+            canTaiLaiDuLieu = true;
+        };
+        auto xuLyUndoLTC = [&]() {
+            string msg;
+            if (thucHienUndoLTC(dsltc, undoStack, msg)) {
+                popupThongBaoThanhCong(msg);
+            } else {
+                popupCanhBao(msg, false);
+            }
+            canTaiLaiDuLieu = true;
+        };
+        auto xuLySuaLTC = [&]() {
+            if (total == 0) {
+                popupCanhBao("Danh sach Lop Tin Chi dang trong!", false);
+            } else if (displayLTC[selectedIdx]->HUYLOP) {
+                popupCanhBao("Loi: Lop Tin Chi da bi huy, khong the chinh sua!", false);
+            } else {
+                int maLTC = displayLTC[selectedIdx]->MALOPTC;
+                int originalIdx = timKiemLTC(dsltc, maLTC);
+                if (originalIdx != -1) {
+                    Loptinchi oldLTC = *(dsltc.nodes[originalIdx]);
+                    Loptinchi editLTC = oldLTC;
+                    bool daCoSV = (dsltc.nodes[originalIdx]->soSVDK > 0);
+                    if (hienThiFormLTC(editLTC, false, daCoSV)) {
+                        veToanBoBang();
+                        if (timKiemMonHoc(dsmh, editLTC.MAMH) == NULL) {
+                            popupCanhBao("Loi: Ma mon hoc '" + editLTC.MAMH + "' khong ton tai!", false);
+                        } else if (kiemTraLtcTrungNhom(dsltc, editLTC.NIENKHOA, editLTC.HOCKY, editLTC.MAMH, editLTC.NHOM, editLTC.MALOPTC)) {
+                            popupCanhBao("Loi: Lop Tin Chi (" + editLTC.MAMH + " - Nhom " + to_string(editLTC.NHOM) + ") da ton tai!", false);
+                        } else if (editLTC.SOSVMAX < dsltc.nodes[originalIdx]->soSVDK) {
+                            popupCanhBao("Loi: So SV Max (" + to_string(editLTC.SOSVMAX) + ") khong duoc nho hon so SV da DK (" + to_string(dsltc.nodes[originalIdx]->soSVDK) + ")!", false);
+                        } else {
+                            *(dsltc.nodes[originalIdx]) = editLTC;
+                            undoStack.pushEdit(oldLTC, editLTC);
+                        }
+                    }
+                }
+            }
+            canTaiLaiDuLieu = true;
+        };
         while (!canTaiLaiDuLieu) {
             char c = _getch();
             if (c == -32 || c == 0) {
@@ -3086,7 +3433,7 @@ inline void quanLyLopTinChiToanDien(DS_LTC &dsltc, treeMH dsmh) {
                         if (selectedIdx < firstVisible) {
                             firstVisible = selectedIdx;
                             for (int r = 0; r < limit; r++) veMotDong(r);
-                            veThanhCuon(x + 96, y + 3, limit, total, firstVisible);
+                            veThanhCuon(x + 108, y + 3, limit, total, firstVisible);
                         } else {
                             veMotDong(prevSel - firstVisible);
                             veMotDong(selectedIdx - firstVisible);
@@ -3101,7 +3448,7 @@ inline void quanLyLopTinChiToanDien(DS_LTC &dsltc, treeMH dsmh) {
                         if (selectedIdx >= firstVisible + limit) {
                             firstVisible = selectedIdx - limit + 1;
                             for (int r = 0; r < limit; r++) veMotDong(r);
-                            veThanhCuon(x + 96, y + 3, limit, total, firstVisible);
+                            veThanhCuon(x + 108, y + 3, limit, total, firstVisible);
                         } else {
                             veMotDong(prevSel - firstVisible);
                             veMotDong(selectedIdx - firstVisible);
@@ -3115,7 +3462,7 @@ inline void quanLyLopTinChiToanDien(DS_LTC &dsltc, treeMH dsmh) {
                         if (selectedIdx < 0) selectedIdx = 0;
                         if (selectedIdx < firstVisible) firstVisible = selectedIdx;
                         for (int r = 0; r < limit; r++) veMotDong(r);
-                        veThanhCuon(x + 96, y + 3, limit, total, firstVisible);
+                        veThanhCuon(x + 108, y + 3, limit, total, firstVisible);
                         capNhatRowInfo();
                     }
                 }
@@ -3126,29 +3473,67 @@ inline void quanLyLopTinChiToanDien(DS_LTC &dsltc, treeMH dsmh) {
                         if (firstVisible + limit <= selectedIdx) firstVisible = selectedIdx - limit + 1;
                         if (firstVisible < 0) firstVisible = 0;
                         for (int r = 0; r < limit; r++) veMotDong(r);
-                        veThanhCuon(x + 96, y + 3, limit, total, firstVisible);
+                        veThanhCuon(x + 108, y + 3, limit, total, firstVisible);
                         capNhatRowInfo();
                     }
                 }
                 else if (c == KEY_F4) {
-                    searchField = (searchField + 1) % 6;
+                    searchField = (searchField + 1) % 7;
                     selectedIdx = 0; firstVisible = 0;
                     canTaiLaiDuLieu = true;
                 }
                 else if (c == KEY_F5) {
-                    sortMode = (sortMode + 1) % 4;
+                    sortMode = (sortMode + 1) % 7;
                     selectedIdx = 0; firstVisible = 0;
+                    canTaiLaiDuLieu = true;
+                }
+                else if (c == KEY_F7) {
+                    if (total == 0) {
+                        popupCanhBao("Danh sach Lop Tin Chi dang trong!", false);
+                    } else if (displayLTC[selectedIdx]->HUYLOP) {
+                        popupCanhBao("Loi: Lop Tin Chi da bi huy, khong the doi trang thai hoat dong!", false);
+                    } else {
+                        int maLTC = displayLTC[selectedIdx]->MALOPTC;
+                        int originalIdx = timKiemLTC(dsltc, maLTC);
+                        if (originalIdx != -1) {
+                            Loptinchi oldLTC = *(dsltc.nodes[originalIdx]);
+                            dsltc.nodes[originalIdx]->dangMo = !oldLTC.dangMo;
+                            undoStack.pushEdit(oldLTC, *(dsltc.nodes[originalIdx]));
+                            string trangThaiMoi = dsltc.nodes[originalIdx]->dangMo ? "DANG MO (Hoat dong)" : "KET THUC (Ngung dang ky)";
+                            popupThongBaoThanhCong("Da chuyen LTC " + to_string(maLTC) + " sang trang thai: " + trangThaiMoi);
+                        }
+                    }
                     canTaiLaiDuLieu = true;
                 }
                 else if (c == KEY_F8) {
                     xemCayMonHoc(dsmh);
                     canTaiLaiDuLieu = true;
                 }
+                else if (c == KEY_F9) {
+                    string nk = (total > 0) ? displayLTC[selectedIdx]->NIENKHOA : "2026-2027";
+                    int hk = (total > 0) ? displayLTC[selectedIdx]->HOCKY : 1;
+                    if (popupNhapNienKhoaHocKy(nk, hk)) {
+                        veToanBoBang();
+                        int soDuDieuKien = demLTCDuDieuKienHuy(dsltc, nk, hk);
+                        if (soDuDieuKien == 0) {
+                            popupCanhBao("Khong co LTC nao thieu SV (< MIN) trong NK " + nk + " HK" + to_string(hk) + "!", false);
+                        } else if (popupCanhBao("Tim thay " + to_string(soDuDieuKien) + " LTC thieu SV (NK " + nk + ", HK" + to_string(hk) + "). Xac nhan HUY?", true)) {
+                            int daHuy = tuDongHuyLopTinChi(dsltc, nk, hk);
+                            veToanBoBang();
+                            popupThongBaoThanhCong("Da tu dong huy " + to_string(daHuy) + " Lop Tin Chi thieu sinh vien!");
+                        }
+                    }
+                    canTaiLaiDuLieu = true;
+                }
                 else if (c == KEY_F1) {
                     Loptinchi ltcMoi;
+                    ltcMoi.MALOPTC = dsltc.nextMaLTC;
                     ltcMoi.dssvdk = NULL;
+                    ltcMoi.soSVDK = 0;
                     ltcMoi.HUYLOP = false;
+                    ltcMoi.dangMo = true;
                     if (hienThiFormLTC(ltcMoi, true)) {
+                        veToanBoBang();
                         if (kiemTraTrungMaLTC(dsltc, ltcMoi.MALOPTC)) {
                             popupCanhBao("Loi: Ma LTC da tung ton tai trong he thong!", false);
                         } else if (timKiemMonHoc(dsmh, ltcMoi.MAMH) == NULL) {
@@ -3157,38 +3542,55 @@ inline void quanLyLopTinChiToanDien(DS_LTC &dsltc, treeMH dsmh) {
                             popupCanhBao("Loi: Lop Tin Chi da ton tai (trung Mon, Nien khoa, Hoc ky, Nhom)!", false);
                         } else if (!insertLTC(dsltc, ltcMoi)) {
                             popupCanhBao("Loi: Danh sach Lop Tin Chi da day (toi da 10000)!", false);
+                        } else {
+                            undoStack.pushAdd(ltcMoi);
                         }
                     }
                     canTaiLaiDuLieu = true;
                 }
-                else if (c == KEY_F2) {
-                    ghiFileLTC(dsltc);
-                    popupThongBaoThanhCong("Da luu danh sach Lop Tin Chi vao file thanh cong!");
-                    canTaiLaiDuLieu = true;
+                else if (c == KEY_F6) { // F6: Save
+                    xuLyLuuLTC();
                 }
-                else if (c == KEY_F3) {
-                    if (total == 0) {
-                        popupCanhBao("Danh sach Lop Tin Chi dang trong!", false);
-                    } else {
-                        int maLTC = displayLTC[selectedIdx]->MALOPTC;
-                        int originalIdx = timKiemLTC(dsltc, maLTC);
-                        if (originalIdx != -1) hienThiFormLTC(*(dsltc.nodes[originalIdx]), false);
-                    }
-                    canTaiLaiDuLieu = true;
+                else if (c == KEY_F2) { // F2: Edit
+                    xuLySuaLTC();
+                }
+                else if (c == KEY_F3) { // F3: Undo
+                    xuLyUndoLTC();
                 }
                 else if (c == KEY_DEL) {
                     if (total == 0) {
                         popupCanhBao("Danh sach Lop Tin Chi dang trong!", false);
+                    } else if (displayLTC[selectedIdx]->soSVDK > 0) {
+                        popupCanhBao("Loi: Lop Tin Chi da co sinh vien dang ky, khong the xoa!", false);
                     } else {
                         int maLTC = displayLTC[selectedIdx]->MALOPTC;
+                        int originalIdx = timKiemLTC(dsltc, maLTC, true);
                         treeMH nodeMH = timKiemMonHoc(dsmh, displayLTC[selectedIdx]->MAMH);
                         string tenMH = (nodeMH != NULL) ? nodeMH->mh.TENMH : displayLTC[selectedIdx]->MAMH;
-                        if (popupCanhBao("Chac chan HUY Lop Tin Chi " + to_string(maLTC) + " (" + tenMH + ") ?", true)) {
-                            huyLopTinChi(dsltc, maLTC);
+                        if (popupCanhBao("Chac chan XOA Lop Tin Chi " + to_string(maLTC) + " (" + tenMH + ") ?", true)) {
+                            if (originalIdx != -1) {
+                                Loptinchi oldLTC = *(dsltc.nodes[originalIdx]);
+                                oldLTC.dssvdk = NULL;
+                                oldLTC.soSVDK = 0;
+                                int res = xoaLTC(dsltc, maLTC);
+                                if (res == -1) {
+                                    popupCanhBao("Loi: Lop Tin Chi da co sinh vien dang ky, khong the xoa!", false);
+                                } else if (res == 1) {
+                                    undoStack.pushDelete(oldLTC);
+                                    if (selectedIdx >= total - 1 && selectedIdx > 0) selectedIdx--;
+                                    popupThongBaoThanhCong("Da xoa Lop Tin Chi " + to_string(maLTC) + "!");
+                                }
+                            }
                         }
                     }
                     canTaiLaiDuLieu = true;
                 }
+            }
+            else if (c == 19) { // Ctrl+S: Save
+                xuLyLuuLTC();
+            }
+            else if (c == 26) { // Ctrl+Z: Undo
+                xuLyUndoLTC();
             } 
             else if (c == 8) { // Backspace
                 if (!searchQuery.empty()) {
@@ -3198,14 +3600,7 @@ inline void quanLyLopTinChiToanDien(DS_LTC &dsltc, treeMH dsmh) {
                 }
             }
             else if (c == KEY_ENTER) {
-                if (total == 0) {
-                    popupCanhBao("Danh sach Lop Tin Chi dang trong!", false);
-                } else {
-                    int maLTC = displayLTC[selectedIdx]->MALOPTC;
-                    int originalIdx = timKiemLTC(dsltc, maLTC);
-                    if (originalIdx != -1) hienThiFormLTC(*(dsltc.nodes[originalIdx]), false);
-                }
-                canTaiLaiDuLieu = true;
+                xuLySuaLTC();
             }
             else if (c == KEY_ESC) {
                 if (!searchQuery.empty()) {
@@ -3230,46 +3625,99 @@ inline void quanLyLopTinChiToanDien(DS_LTC &dsltc, treeMH dsmh) {
     } // end while (true)
 }
 
-inline void quanLyDangKyToanDien(DS_LTC &dsltc, DS_LOP &dslop) {
+inline void quanLyDangKyToanDien(DS_LTC &dsltc, DS_LOP &dslop, treeMH dsmh) {
     anConTro();
     string maSV;
     if (!popupNhapMa("--- DANG KY LOP TIN CHI ---", "Nhap Ma Sinh Vien: ", maSV, NHAP_MA, 15)) return;
     
-    if (!kiemTraSinhVienTonTai(dslop, maSV)) {
+    string maLopSV = "";
+    Sinhvien* svHienTai = timSinhVienToanTruong(dslop, maSV, &maLopSV);
+    if (svHienTai == NULL) {
         popupCanhBao("Loi: Khong tim thay Sinh vien " + maSV + " trong he thong!", false);
         return;
     }
+    string tenSVHienTai = svHienTai->HO + " " + svHienTai->TEN;
+
+    clrscr();
+    gotoxy(26, 3); SetColorAndBG(11, 0);
+    cout << "THONG TIN SINH VIEN: " << maSV << " - " << tenSVHienTai;
+    gotoxy(26, 4); SetColorAndBG(14, 0);
+    cout << "Lop: " << maLopSV << "   |   Phai: " << svHienTai->PHAI;
+    gotoxy(26, 5); SetColorAndBG(9, 0);
+    cout << string(68, (char)205);
+    SetColorAndBG(7, 0);
+
+    string nienKhoa = "2026-2027";
+    int hocKy = 1;
+    for (int i = 0; i < dsltc.n; i++) {
+        if (ltcDangMoDangKy(dsltc.nodes[i])) {
+            nienKhoa = dsltc.nodes[i]->NIENKHOA;
+            hocKy = dsltc.nodes[i]->HOCKY;
+            break;
+        }
+    }
+    if (!popupNhapNienKhoaHocKy(nienKhoa, hocKy, "CHON NIEN KHOA & HOC KY DANG KY")) return;
 
     int limit = 16;
     int selectedIdx = 0;
     int firstVisible = 0;
     
     string searchQuery = "";
-    int searchField = 0; // 0: ALL, 1: MALTC, 2: MAMH, 3: NK, 4: STATUS
-    int sortMode = 0;    // 0: MALTC, 1: MAMH, 2: NK, 3: STATUS
+    int searchField = 0; // 0: ALL, 1: MALTC, 2: MAMH, 3: TENMH, 4: STATUS
+    int sortMode = 0;    // 0: MALTC, 1: MAMH, 2: TENMH, 3: TC, 4: SLOTS, 5: STATUS
     
-    const string searchFieldNames[] = { "ALL", "MALTC", "MAMH", "NK", "STATUS" };
-    const string sortNames[] = { "MALTC (ID)", "MAMH (A-Z)", "NIEN KHOA", "STATUS (DK)" };
+    const string searchFieldNames[] = { "ALL", "MALTC", "MAMH", "TENMH", "STATUS" };
+    const string sortNames[] = { "MALTC (ID)", "MAMH (A-Z)", "TENMH (A-Z)", "TC (Desc)", "SLOTS (Con)", "STATUS (DK)" };
+
+    StackUndo<Dangky> undoStack;
 
     clrscr();
 
     while (true) {
-        int totalValid = demLTCHoatDong(dsltc);
+        int totalValid = demLTCHoatDong(dsltc, nienKhoa, hocKy);
         Loptinchi** allLTC = (totalValid > 0) ? new Loptinchi*[totalValid] : nullptr;
         if (totalValid > 0) {
-            layDanhSachLTCHoatDong(dsltc, allLTC);
+            layDanhSachLTCHoatDong(dsltc, allLTC, nienKhoa, hocKy);
         }
+        int soMonDK = 0, tongTCDK = 0;
+        tinhTongTinChiDangKyTheoKy(dsltc, dsmh, maSV, nienKhoa, hocKy, soMonDK, tongTCDK);
 
         // Sắp xếp allLTC theo sortMode bằng QuickSort O(N log N)
         if (totalValid > 1) {
-            quickSort(allLTC, 0, totalValid - 1, [sortMode, &maSV](const Loptinchi* a, const Loptinchi* b) {
+            quickSort(allLTC, 0, totalValid - 1, [sortMode, &maSV, dsmh](const Loptinchi* a, const Loptinchi* b) {
                 switch (sortMode) {
-                    case 1: return a->MAMH < b->MAMH;
-                    case 2: return a->NIENKHOA < b->NIENKHOA;
+                    case 1:
+                        if (a->MAMH != b->MAMH) return a->MAMH < b->MAMH;
+                        return a->NHOM < b->NHOM;
+                    case 2: {
+                        treeMH mA = timKiemMonHoc(dsmh, a->MAMH);
+                        treeMH mB = timKiemMonHoc(dsmh, b->MAMH);
+                        string tA = (mA != NULL) ? mA->mh.TENMH : a->MAMH;
+                        string tB = (mB != NULL) ? mB->mh.TENMH : b->MAMH;
+                        if (tA != tB) return tA < tB;
+                        if (a->MAMH != b->MAMH) return a->MAMH < b->MAMH;
+                        return a->NHOM < b->NHOM;
+                    }
                     case 3: {
+                        treeMH mA = timKiemMonHoc(dsmh, a->MAMH);
+                        treeMH mB = timKiemMonHoc(dsmh, b->MAMH);
+                        int tcA = (mA != NULL) ? (mA->mh.STC_LT + mA->mh.STC_TH) : 0;
+                        int tcB = (mB != NULL) ? (mB->mh.STC_LT + mB->mh.STC_TH) : 0;
+                        if (tcA != tcB) return tcA > tcB;
+                        if (a->MAMH != b->MAMH) return a->MAMH < b->MAMH;
+                        return a->NHOM < b->NHOM;
+                    }
+                    case 4: {
+                        int conA = (a->SOSVMAX > a->soSVDK) ? (a->SOSVMAX - a->soSVDK) : 0;
+                        int conB = (b->SOSVMAX > b->soSVDK) ? (b->SOSVMAX - b->soSVDK) : 0;
+                        if (conA != conB) return conA > conB;
+                        return a->MALOPTC < b->MALOPTC;
+                    }
+                    case 5: {
                         bool dki = kiemTraSinhVienDaDangKyLTC(a->dssvdk, maSV);
                         bool dkj = kiemTraSinhVienDaDangKyLTC(b->dssvdk, maSV);
-                        return dki && !dkj;
+                        if (dki != dkj) return dki && !dkj;
+                        return a->MALOPTC < b->MALOPTC;
                     }
                     case 0:
                     default:
@@ -3291,22 +3739,23 @@ inline void quanLyDangKyToanDien(DS_LTC &dsltc, DS_LOP &dslop) {
                 continue;
             }
             bool daDK = kiemTraSinhVienDaDangKyLTC(ltc->dssvdk, maSV);
+            treeMH nodeMH = timKiemMonHoc(dsmh, ltc->MAMH);
             string sMALTC = to_string(ltc->MALOPTC);
             string sMAMH = ltc->MAMH; for (char &ch : sMAMH) ch = tolower(static_cast<unsigned char>(ch));
-            string sNK = ltc->NIENKHOA; for (char &ch : sNK) ch = tolower(static_cast<unsigned char>(ch));
+            string sTENMH = (nodeMH != NULL) ? nodeMH->mh.TENMH : ""; for (char &ch : sTENMH) ch = tolower(static_cast<unsigned char>(ch));
             string sStatus = daDK ? "da dang ky registered" : "chua not registered";
 
             bool match = false;
             switch (searchField) {
                 case 1: match = (sMALTC.find(q) != string::npos); break;
                 case 2: match = (sMAMH.find(q) != string::npos); break;
-                case 3: match = (sNK.find(q) != string::npos); break;
+                case 3: match = (sTENMH.find(q) != string::npos); break;
                 case 4: match = (sStatus.find(q) != string::npos); break;
                 case 0:
                 default:
                     match = (sMALTC.find(q) != string::npos) ||
                             (sMAMH.find(q) != string::npos) ||
-                            (sNK.find(q) != string::npos) ||
+                            (sTENMH.find(q) != string::npos) ||
                             (sStatus.find(q) != string::npos);
                     break;
             }
@@ -3324,11 +3773,15 @@ inline void quanLyDangKyToanDien(DS_LTC &dsltc, DS_LOP &dslop) {
             if (firstVisible < 0) firstVisible = 0;
         }
 
-        int x = 4, y = 4; 
+        int x = 2, y = 4; 
 
-        // Dòng 1: Tiêu đề danh sách
-        gotoxy(x, 1); SetColor(11); 
-        cout << "REGISTRATION PORTAL - STUDENT: " << maSV << " - " << layTenSinhVien(dslop, maSV) << " [Active: " << totalValid << " Classes]" << string(20, ' ');
+        // Dòng 1: Tiêu đề danh sách & thông tin SV + thống kê tín chỉ trong kỳ
+        gotoxy(x, 1); SetColor(11);
+        string headerDK = "SV: " + maSV + " - " + tenSVHienTai + " (" + maLopSV + " | " + svHienTai->PHAI + ")"
+                        + "  |  NK: " + nienKhoa + " HK" + to_string(hocKy)
+                        + "  |  Da DK: " + to_string(soMonDK) + " mon (" + to_string(tongTCDK) + " TC)"
+                        + "  [" + to_string(totalValid) + " Lop]";
+        cout << padRight(headerDK, 112);
         SetColor(7);
 
         // Dòng 2: Thanh Toolbar Tìm kiếm & Sắp xếp
@@ -3343,23 +3796,27 @@ inline void quanLyDangKyToanDien(DS_LTC &dsltc, DS_LOP &dslop) {
         SetColorAndBG(7, 0); 
         cout << "  Matches: " << total << "/" << totalValid << "  " << string(10, ' ');
 
-        // Viền trên: 7 CỘT CÓ CỘT SLOTS TIẾN TRÌNH VÀ TRẠNG THÁI
+        // Viền trên: 8 CỘT (5, 8, 12, 33, 4, 6, 17, 16 -> Tổng = 110 cột)
         SetColorAndBG(9, 0); 
         gotoxy(x, y); 
         cout << char(218) << string(5, (char)196) << char(194) << string(8, (char)196) << char(194) 
-             << string(14, (char)196) << char(194) << string(11, (char)196) << char(194) 
-             << string(5, (char)196) << char(194) << string(16, (char)196) << char(194) << string(16, (char)196) << char(191);
+             << string(12, (char)196) << char(194) << string(33, (char)196) << char(194) 
+             << string(4, (char)196) << char(194) << string(6, (char)196) << char(194) 
+             << string(17, (char)196) << char(194) << string(16, (char)196) << char(191);
         
         // Header
         gotoxy(x, y + 1);
-        cout << char(179) << " STT " << char(179) << " MA LTC " << char(179) << " MA MON HOC   " 
-             << char(179) << " NIEN KHOA " << char(179) << " HK  " << char(179) << "     SLOTS      " << char(179) << "   TRANG THAI   " << char(179);
+        cout << char(179) << " STT " << char(179) << " MA LTC " << char(179) << " MA MH      " 
+             << char(179) << " TEN MON HOC                     " << char(179) << " TC " 
+             << char(179) << " NHOM " << char(179) << "   DK / TRONG    " 
+             << char(179) << "   TRANG THAI   " << char(179);
              
         // Viền giữa
         gotoxy(x, y + 2); 
         cout << char(195) << string(5, (char)196) << char(197) << string(8, (char)196) << char(197) 
-             << string(14, (char)196) << char(197) << string(11, (char)196) << char(197) 
-             << string(5, (char)196) << char(197) << string(16, (char)196) << char(197) << string(16, (char)196) << char(180);
+             << string(12, (char)196) << char(197) << string(33, (char)196) << char(197) 
+             << string(4, (char)196) << char(197) << string(6, (char)196) << char(197) 
+             << string(17, (char)196) << char(197) << string(16, (char)196) << char(180);
         SetColorAndBG(7, 0);
 
         auto veMotDong = [&](int r) {
@@ -3370,8 +3827,12 @@ inline void quanLyDangKyToanDien(DS_LTC &dsltc, DS_LOP &dslop) {
                 WORD textCol = isSel ? 0 : 7;
                 WORD bgCol = isSel ? 14 : 0;
                 bool daDK = kiemTraSinhVienDaDangKyLTC(displayLTC[i]->dssvdk, maSV);
-                int countDK = demSinhVienDangKy(displayLTC[i]->dssvdk);
+                treeMH nodeMH = timKiemMonHoc(dsmh, displayLTC[i]->MAMH);
+                string tenMH = (nodeMH != NULL) ? nodeMH->mh.TENMH : "";
+                int stc = (nodeMH != NULL) ? (nodeMH->mh.STC_LT + nodeMH->mh.STC_TH) : 0;
+                int countDK = displayLTC[i]->soSVDK;
                 int maxSV = displayLTC[i]->SOSVMAX;
+                int conTrong = (maxSV > countDK) ? (maxSV - countDK) : 0;
 
                 SetColorAndBG(9, 0); cout << char(179);
                 SetColorAndBG(textCol, bgCol); cout << padCenter(to_string(i + 1), 5);
@@ -3380,17 +3841,22 @@ inline void quanLyDangKyToanDien(DS_LTC &dsltc, DS_LOP &dslop) {
                 SetColorAndBG(textCol, bgCol); cout << padCenter(to_string(displayLTC[i]->MALOPTC), 8);
 
                 SetColorAndBG(9, 0); cout << char(179);
-                SetColorAndBG(textCol, bgCol); cout << " " << padRight(displayLTC[i]->MAMH, 13);
+                SetColorAndBG(textCol, bgCol); cout << " " << padRight(displayLTC[i]->MAMH, 11);
 
                 SetColorAndBG(9, 0); cout << char(179);
-                SetColorAndBG(textCol, bgCol); cout << padCenter(displayLTC[i]->NIENKHOA, 11);
+                SetColorAndBG(textCol, bgCol); cout << " " << padRight(tenMH, 32);
 
                 SetColorAndBG(9, 0); cout << char(179);
-                SetColorAndBG(textCol, bgCol); cout << padCenter(to_string(displayLTC[i]->HOCKY), 5);
+                SetColorAndBG(textCol, bgCol); cout << padCenter(stc > 0 ? to_string(stc) : "-", 4);
 
-                // Cột SLOTS: Hiển thị tỷ lệ đăng ký dạng [ XX / YY ]
                 SetColorAndBG(9, 0); cout << char(179);
-                string slotsText = to_string(countDK) + "/" + to_string(maxSV);
+                SetColorAndBG(textCol, bgCol); cout << padCenter(to_string(displayLTC[i]->NHOM), 6);
+
+                // Cột DK / TRONG: Hiển thị daDK/max và số slot còn trống
+                SetColorAndBG(9, 0); cout << char(179);
+                string slotsText = (conTrong > 0)
+                    ? (to_string(countDK) + "/" + to_string(maxSV) + " (Con " + to_string(conTrong) + ")")
+                    : (to_string(countDK) + "/" + to_string(maxSV) + " (Het)");
                 if (!isSel) {
                     if (countDK >= maxSV) SetColorAndBG(12, 0);      // Đỏ nếu đầy
                     else if (countDK == 0) SetColorAndBG(8, 0);     // Xám nếu chưa ai
@@ -3398,9 +3864,9 @@ inline void quanLyDangKyToanDien(DS_LTC &dsltc, DS_LOP &dslop) {
                 } else {
                     SetColorAndBG(0, 14);
                 }
-                cout << padCenter(slotsText, 16);
+                cout << padCenter(slotsText, 17);
 
-                // Cột TRẠNG THÁI: Hiển thị rõ ràng ĐÃ ĐĂNG KÝ hoặc CHƯA ĐĂNG KÝ
+                // Cột TRANG THAI: Hiển thị rõ ràng ĐÃ ĐĂNG KÝ hoặc CHƯA ĐĂNG KÝ
                 SetColorAndBG(9, 0); cout << char(179);
                 if (daDK) {
                     SetColorAndBG(isSel ? 2 : 10, bgCol); 
@@ -3420,9 +3886,9 @@ inline void quanLyDangKyToanDien(DS_LTC &dsltc, DS_LOP &dslop) {
             } else {
                 SetColorAndBG(9, 0);
                 cout << char(179) << string(5, ' ') << char(179) << string(8, ' ') 
-                     << char(179) << string(14, ' ') << char(179) << string(11, ' ') 
-                     << char(179) << string(5, ' ') << char(179) << string(16, ' ') 
-                     << char(179) << string(16, ' ') << char(179);
+                     << char(179) << string(12, ' ') << char(179) << string(33, ' ') 
+                     << char(179) << string(4, ' ') << char(179) << string(6, ' ') 
+                     << char(179) << string(17, ' ') << char(179) << string(16, ' ') << char(179);
                 SetColorAndBG(7, 0);
             }
         };
@@ -3432,42 +3898,88 @@ inline void quanLyDangKyToanDien(DS_LTC &dsltc, DS_LOP &dslop) {
         }
         
         // Vẽ thanh cuộn dọc trực quan
-        veThanhCuon(x + 85, y + 3, limit, total, firstVisible);
+        veThanhCuon(x + 111, y + 3, limit, total, firstVisible);
 
         // Viền dưới khép kín
         int toaDoY = y + 3 + limit;
         SetColorAndBG(9, 0);
         gotoxy(x, toaDoY); 
         cout << char(192) << string(5, (char)196) << char(193) << string(8, (char)196) << char(193) 
-             << string(14, (char)196) << char(193) << string(11, (char)196) << char(193) 
-             << string(5, (char)196) << char(193) << string(16, (char)196) << char(193) << string(16, (char)196) << char(217);
+             << string(12, (char)196) << char(193) << string(33, (char)196) << char(193) 
+             << string(4, (char)196) << char(193) << string(6, (char)196) << char(193) 
+             << string(17, (char)196) << char(193) << string(16, (char)196) << char(217);
         SetColorAndBG(7, 0);
         
-        // Dòng 1: Navigation Badges
-        gotoxy(x, toaDoY + 2); 
-        SetBGColor(15); SetColor(0); cout << " [ESC] Exit "; SetBGColor(0); cout << " ";
-        SetBGColor(15); SetColor(0); cout << " [F1/Enter] Register "; SetBGColor(0); cout << " ";
-        SetBGColor(15); SetColor(0); cout << " [DEL] Cancel Reg "; SetBGColor(0); cout << " ";
-        SetBGColor(15); SetColor(0); cout << " [F2] Save "; SetBGColor(0); cout << " ";
-        SetBGColor(15); SetColor(0); cout << " [F4] Filter By "; SetBGColor(0); cout << " ";
-        SetBGColor(15); SetColor(0); cout << " [F5] Sort By "; SetBGColor(0);
-        SetColor(7);
-        
-        // Dòng 2: Action Details & Row Info
-        gotoxy(x, toaDoY + 3);
+        // Dòng 1: Data Actions (W1 = 110)
+        gotoxy(x, toaDoY + 2);
+        inBadge("[F1/Enter] Register", 28); cout << " ";
+        inBadge("[DEL] Cancel Reg", 27); cout << " ";
+        inBadge("[F3] Undo", 26); cout << " ";
+        inBadge("[F6] Save", 26);
+
+        // Khoảng trống tách biệt giữa 2 hàng nút (Tránh dính ô trắng)
+        gotoxy(x, toaDoY + 3); cout << string(111, ' ');
+
+        // Dòng 2: Navigation & System (W2 = 110)
+        gotoxy(x, toaDoY + 4);
+        inBadge("[F4] Filter By", 27); cout << " ";
+        inBadge("[F5] Sort By", 27); cout << " ";
+        inBadge("[F7] Change Term", 27); cout << " ";
+        inBadge("[ESC] Exit", 26);
+
+        // Khoảng trống trước thanh trạng thái
+        gotoxy(x, toaDoY + 5); cout << string(111, ' ');
+
+        // Dòng 3: Action Details & Row Info
+        gotoxy(x, toaDoY + 6);
         SetColor(14); 
         cout << "[Up/Down]: Select Row   |   [Type to Search]   |   [Backspace]: Erase   |   Row: " 
              << (total == 0 ? 0 : selectedIdx + 1) << "/" << total << "              "; 
         SetColor(7);
 
         auto capNhatRowInfo = [&]() {
-            gotoxy(x + 81, toaDoY + 3);
+            gotoxy(x + 81, toaDoY + 6);
             SetColor(14);
             cout << padRight(to_string(total == 0 ? 0 : selectedIdx + 1) + "/" + to_string(total), 10);
             SetColor(7);
         };
 
+        auto thucHienDangKyChon = [&]() {
+            if (total == 0) {
+                popupCanhBao("Danh sach Lop Tin Chi dang trong!", false);
+                return;
+            }
+            int maLTC = displayLTC[selectedIdx]->MALOPTC;
+            int res = dangKyLTC(dsltc, maLTC, maSV, maLopSV);
+            if (res == 0) popupCanhBao("Loi: LTC khong ton tai!", false);
+            else if (res == -1) popupCanhBao("Loi: Ban da dang ky LTC nay roi!", false);
+            else if (res == -2) popupCanhBao("Loi: LTC da du so luong sinh vien toi da!", false);
+            else if (res == -3) popupCanhBao("Loi: Lop Tin Chi nay da ngung mo dang ky!", false);
+            else if (res == -4) popupCanhBao("Loi: Ban da dang ky mon " + displayLTC[selectedIdx]->MAMH + " o nhom khac trong cung hoc ky!", false);
+            else {
+                Dangky dkItem;
+                dkItem.MASV = maSV;
+                dkItem.MALOP = maLopSV;
+                undoStack.pushAdd(dkItem, to_string(maLTC));
+                popupThongBaoThanhCong("Dang ky thanh cong LTC " + to_string(maLTC) + "!");
+            }
+        };
+
         bool canTaiLaiDuLieu = false;
+        auto xuLyLuuDK = [&]() {
+            ghiFileLTC(dsltc);
+            popupThongBaoThanhCong("Da luu danh sach Dang ky vao file thanh cong!");
+            canTaiLaiDuLieu = true;
+        };
+        auto xuLyUndoDK = [&]() {
+            string msg;
+            if (thucHienUndoDangKy(dsltc, maSV, undoStack, msg)) {
+                popupThongBaoThanhCong(msg);
+            } else {
+                popupCanhBao(msg, false);
+            }
+            canTaiLaiDuLieu = true;
+        };
         while (!canTaiLaiDuLieu) {
             char c = _getch();
             if (c == -32 || c == 0) {
@@ -3479,7 +3991,7 @@ inline void quanLyDangKyToanDien(DS_LTC &dsltc, DS_LOP &dslop) {
                         if (selectedIdx < firstVisible) {
                             firstVisible = selectedIdx;
                             for (int r = 0; r < limit; r++) veMotDong(r);
-                            veThanhCuon(x + 85, y + 3, limit, total, firstVisible);
+                            veThanhCuon(x + 111, y + 3, limit, total, firstVisible);
                         } else {
                             veMotDong(prevSel - firstVisible);
                             veMotDong(selectedIdx - firstVisible);
@@ -3494,7 +4006,7 @@ inline void quanLyDangKyToanDien(DS_LTC &dsltc, DS_LOP &dslop) {
                         if (selectedIdx >= firstVisible + limit) {
                             firstVisible = selectedIdx - limit + 1;
                             for (int r = 0; r < limit; r++) veMotDong(r);
-                            veThanhCuon(x + 85, y + 3, limit, total, firstVisible);
+                            veThanhCuon(x + 111, y + 3, limit, total, firstVisible);
                         } else {
                             veMotDong(prevSel - firstVisible);
                             veMotDong(selectedIdx - firstVisible);
@@ -3508,7 +4020,7 @@ inline void quanLyDangKyToanDien(DS_LTC &dsltc, DS_LOP &dslop) {
                         if (selectedIdx < 0) selectedIdx = 0;
                         if (selectedIdx < firstVisible) firstVisible = selectedIdx;
                         for (int r = 0; r < limit; r++) veMotDong(r);
-                        veThanhCuon(x + 85, y + 3, limit, total, firstVisible);
+                        veThanhCuon(x + 111, y + 3, limit, total, firstVisible);
                         capNhatRowInfo();
                     }
                 }
@@ -3519,7 +4031,7 @@ inline void quanLyDangKyToanDien(DS_LTC &dsltc, DS_LOP &dslop) {
                         if (firstVisible + limit <= selectedIdx) firstVisible = selectedIdx - limit + 1;
                         if (firstVisible < 0) firstVisible = 0;
                         for (int r = 0; r < limit; r++) veMotDong(r);
-                        veThanhCuon(x + 85, y + 3, limit, total, firstVisible);
+                        veThanhCuon(x + 111, y + 3, limit, total, firstVisible);
                         capNhatRowInfo();
                     }
                 }
@@ -3529,27 +4041,25 @@ inline void quanLyDangKyToanDien(DS_LTC &dsltc, DS_LOP &dslop) {
                     canTaiLaiDuLieu = true;
                 }
                 else if (c == KEY_F5) {
-                    sortMode = (sortMode + 1) % 4;
+                    sortMode = (sortMode + 1) % 6;
                     selectedIdx = 0; firstVisible = 0;
                     canTaiLaiDuLieu = true;
                 }
-                else if (c == KEY_F1) {
-                    if (total == 0) {
-                        popupCanhBao("Danh sach Lop Tin Chi dang trong!", false);
-                    } else {
-                        int maLTC = displayLTC[selectedIdx]->MALOPTC;
-                        int res = dangKyLTC(dsltc, maLTC, maSV);
-                        if (res == 0) popupCanhBao("Loi: LTC khong ton tai!", false);
-                        else if (res == -1) popupCanhBao("Loi: Ban da dang ky LTC nay roi!", false);
-                        else if (res == -2) popupCanhBao("Loi: LTC da du so luong sinh vien toi da!", false);
-                        else popupThongBaoThanhCong("Dang ky thanh cong LTC " + to_string(maLTC) + "!");
+                else if (c == KEY_F7) {
+                    if (popupNhapNienKhoaHocKy(nienKhoa, hocKy, "DOI NIEN KHOA & HOC KY DANG KY")) {
+                        selectedIdx = 0; firstVisible = 0;
                     }
                     canTaiLaiDuLieu = true;
                 }
-                else if (c == KEY_F2) {
-                    ghiFileLTC(dsltc);
-                    popupThongBaoThanhCong("Da luu danh sach Dang ky vao file thanh cong!");
+                else if (c == KEY_F1) {
+                    thucHienDangKyChon();
                     canTaiLaiDuLieu = true;
+                }
+                else if (c == KEY_F6 || c == KEY_F2) { // F6 or F2: Save
+                    xuLyLuuDK();
+                }
+                else if (c == KEY_F3) { // F3: Undo
+                    xuLyUndoDK();
                 }
                 else if (c == KEY_DEL) {
                     if (total == 0) {
@@ -3559,12 +4069,28 @@ inline void quanLyDangKyToanDien(DS_LTC &dsltc, DS_LOP &dslop) {
                         if (!kiemTraSinhVienDaDangKyLTC(displayLTC[selectedIdx]->dssvdk, maSV)) {
                             popupCanhBao("Ban chua dang ky LTC " + to_string(maLTC) + " nen khong the huy!", false);
                         } else if (popupCanhBao("Chac chan HUY dang ky LTC " + to_string(maLTC) + " ?", true)) {
-                            huyDangKyLTC(dsltc, maLTC, maSV);
-                            popupThongBaoThanhCong("Da huy dang ky LTC " + to_string(maLTC) + "!");
+                            int res = huyDangKyLTC(dsltc, maLTC, maSV);
+                            if (res == -2) {
+                                popupCanhBao("Loi: Lop Tin Chi da ngung mo dang ky, khong the huy!", false);
+                            } else if (res == -3) {
+                                popupCanhBao("Loi: Ban da co diem o LTC nay, khong the huy dang ky!", false);
+                            } else if (res == 1) {
+                                Dangky dkItem;
+                                dkItem.MASV = maSV;
+                                dkItem.MALOP = maLopSV;
+                                undoStack.pushDelete(dkItem, to_string(maLTC));
+                                popupThongBaoThanhCong("Da huy dang ky LTC " + to_string(maLTC) + "!");
+                            }
                         }
                     }
                     canTaiLaiDuLieu = true;
                 }
+            }
+            else if (c == 19) { // Ctrl+S: Save
+                xuLyLuuDK();
+            }
+            else if (c == 26) { // Ctrl+Z: Undo
+                xuLyUndoDK();
             } 
             else if (c == 8) { // Backspace
                 if (!searchQuery.empty()) {
@@ -3574,16 +4100,7 @@ inline void quanLyDangKyToanDien(DS_LTC &dsltc, DS_LOP &dslop) {
                 }
             }
             else if (c == KEY_ENTER) {
-                if (total == 0) {
-                    popupCanhBao("Danh sach Lop Tin Chi dang trong!", false);
-                } else {
-                    int maLTC = displayLTC[selectedIdx]->MALOPTC;
-                    int res = dangKyLTC(dsltc, maLTC, maSV);
-                    if (res == 0) popupCanhBao("Loi: LTC khong ton tai!", false);
-                    else if (res == -1) popupCanhBao("Loi: Ban da dang ky LTC nay roi!", false);
-                    else if (res == -2) popupCanhBao("Loi: LTC da du so luong sinh vien toi da!", false);
-                    else popupThongBaoThanhCong("Dang ky thanh cong LTC " + to_string(maLTC) + "!");
-                }
+                thucHienDangKyChon();
                 canTaiLaiDuLieu = true;
             }
             else if (c == KEY_ESC) {
@@ -3639,6 +4156,8 @@ inline void quanLyBangDiemLTC(DS_LTC &dsltc, DS_LOP &dslop, treeMH dsmh, bool ba
 
     const string searchFieldNames[] = {"ALL", "MASV", "NAME", "SCORE"};
     const string sortNames[] = {"TEN (A-Z)", "MASV (A-Z)", "SCORE (Desc)", "SCORE (Asc)"};
+
+    StackUndo<SinhVienDiemLTC> undoStack;
 
     clrscr();
 
@@ -3737,21 +4256,7 @@ inline void quanLyBangDiemLTC(DS_LTC &dsltc, DS_LOP &dslop, treeMH dsmh, bool ba
         cout << "  Matches: " << total << "/" << totalValid << "  " << string(10, ' ');
 
         // Viền trên bảng (STT: 5, MASV: 14, HO: 24, TEN: 12, DIEM: 8)
-        SetColorAndBG(9, 0); 
-        gotoxy(x, y); 
-        cout << char(218) << string(5, (char)196) << char(194) << string(14, (char)196) << char(194) 
-             << string(24, (char)196) << char(194) << string(12, (char)196) << char(194) << string(8, (char)196) << char(191);
-        
-        // Header
-        gotoxy(x, y + 1);
-        cout << char(179) << " STT " << char(179) << "     MASV     " 
-             << char(179) << "           HO           " << char(179) << "    TEN     " << char(179) << "  DIEM  " << char(179);
-             
-        // Viền giữa
-        gotoxy(x, y + 2); 
-        cout << char(195) << string(5, (char)196) << char(197) << string(14, (char)196) << char(197) 
-             << string(24, (char)196) << char(197) << string(12, (char)196) << char(197) << string(8, (char)196) << char(180);
-        SetColorAndBG(7, 0);
+        int toaDoY = y + 3 + limit;
 
         auto veMotDong = [&](int r) {
             int i = firstVisible + r;
@@ -3792,50 +4297,125 @@ inline void quanLyBangDiemLTC(DS_LTC &dsltc, DS_LOP &dslop, treeMH dsmh, bool ba
             }
         };
 
-        for (int r = 0; r < limit; r++) {
-            veMotDong(r);
-        }
-        
-        // Vẽ thanh cuộn dọc trực quan
-        veThanhCuon(x + 70, y + 3, limit, total, firstVisible);
+        auto veToanBoBang = [&]() {
+            SetColorAndBG(9, 0);
+            gotoxy(x, y);
+            cout << char(218) << string(5, (char)196) << char(194) << string(14, (char)196) << char(194)
+                 << string(24, (char)196) << char(194) << string(12, (char)196) << char(194) << string(8, (char)196) << char(191);
 
-        // Viền dưới khép kín
-        int toaDoY = y + 3 + limit;
-        SetColorAndBG(9, 0);
-        gotoxy(x, toaDoY); 
-        cout << char(192) << string(5, (char)196) << char(193) << string(14, (char)196) << char(193) 
-             << string(24, (char)196) << char(193) << string(12, (char)196) << char(193) << string(8, (char)196) << char(217);
-        SetColorAndBG(7, 0);
+            gotoxy(x, y + 1);
+            cout << char(179) << " STT " << char(179) << "     MASV     "
+                 << char(179) << "           HO           " << char(179) << "    TEN     " << char(179) << "  DIEM  " << char(179);
+
+            gotoxy(x, y + 2);
+            cout << char(195) << string(5, (char)196) << char(197) << string(14, (char)196) << char(197)
+                 << string(24, (char)196) << char(197) << string(12, (char)196) << char(197) << string(8, (char)196) << char(180);
+            SetColorAndBG(7, 0);
+
+            for (int r = 0; r < limit; r++) {
+                veMotDong(r);
+            }
+            veThanhCuon(x + 70, y + 3, limit, total, firstVisible);
+
+            SetColorAndBG(9, 0);
+            gotoxy(x, toaDoY);
+            cout << char(192) << string(5, (char)196) << char(193) << string(14, (char)196) << char(193)
+                 << string(24, (char)196) << char(193) << string(12, (char)196) << char(193) << string(8, (char)196) << char(217);
+            SetColorAndBG(7, 0);
+        };
+
+        veToanBoBang();
         
-        // Dòng 1: Navigation Badges
-        gotoxy(x, toaDoY + 2); 
-        SetBGColor(15); SetColor(0); cout << " [ESC] Exit "; SetBGColor(0); cout << " ";
+        // Badges: Edit Mode vs View Mode
         if (isEditMode) {
-            SetBGColor(15); SetColor(0); cout << " [F2] Save "; SetBGColor(0); cout << " ";
-            SetBGColor(15); SetColor(0); cout << " [F3/Enter] Input Grade "; SetBGColor(0); cout << " ";
-        }
-        SetBGColor(15); SetColor(0); cout << " [F4] Filter "; SetBGColor(0); cout << " ";
-        SetBGColor(15); SetColor(0); cout << " [F5] Sort "; SetBGColor(0); cout << " ";
-        SetBGColor(15); SetColor(0); cout << " [F6] Switch Mode "; SetBGColor(0); cout << " ";
-        SetBGColor(15); SetColor(0); cout << " [F7] Grade Chart "; SetBGColor(0);
-        SetColor(7);
-        cout << string(10, ' ');
+            // Dòng 1: Data Actions (W1 = 70)
+            gotoxy(x, toaDoY + 2);
+            inBadge("[F3/Enter] Grade", 24); cout << " ";
+            inBadge("[DEL] Clear", 17); cout << " ";
+            inBadge("[Ctrl+Z] Undo", 15); cout << " ";
+            inBadge("[F2] Save", 11);
 
-        // Dòng 2: Action Details & Row Info
-        gotoxy(x, toaDoY + 3);
+            // Khoảng trống tách biệt giữa 2 hàng nút (Tránh dính ô trắng)
+            gotoxy(x, toaDoY + 3); cout << string(75, ' ');
+
+            // Dòng 2: Navigation & Tools (W2 = 70)
+            gotoxy(x, toaDoY + 4);
+            inBadge("[F4] Filter By", 18); cout << " ";
+            inBadge("[F5] Sort By", 16); cout << " ";
+            inBadge("[F6] Switch Mode", 18); cout << " ";
+            inBadge("[ESC] Exit", 15);
+
+            // Khoảng trống trước thanh trạng thái
+            gotoxy(x, toaDoY + 5); cout << string(75, ' ');
+        } else {
+            // View / Report Mode (Compact 1 Row)
+            gotoxy(x, toaDoY + 2);
+            inBadge("[ESC] Exit"); cout << " ";
+            inBadge("[F4] Filter By"); cout << " ";
+            inBadge("[F5] Sort By"); cout << " ";
+            inBadge("[F6] Switch Mode"); cout << " ";
+            inBadge("[F7] Grade Chart");
+            cout << string(20, ' ');
+            gotoxy(x, toaDoY + 3); cout << string(80, ' ');
+            gotoxy(x, toaDoY + 4); cout << string(80, ' ');
+            gotoxy(x, toaDoY + 5); cout << string(80, ' ');
+        }
+
+        // Dòng 3: Action Details & Row Info (Đồng bộ toaDoY + 6)
+        gotoxy(x, toaDoY + 6);
         SetColor(14); 
         cout << "[Up/Down]: Select Row   |   [Type to Search]   |   [Backspace]: Erase   |   Row: " 
              << (total == 0 ? 0 : selectedIdx + 1) << "/" << total << "                     "; 
         SetColor(7);
 
         auto capNhatRowInfo = [&]() {
-            gotoxy(x + 81, toaDoY + 3);
+            gotoxy(x + 81, toaDoY + 6);
             SetColor(14);
             cout << padRight(to_string(total == 0 ? 0 : selectedIdx + 1) + "/" + to_string(total), 10);
             SetColor(7);
         };
 
         bool canTaiLaiDuLieu = false;
+        auto xuLyLuuDiem = [&]() {
+            if (isEditMode) {
+                ghiFileLTC(dsltc);
+                popupThongBaoThanhCong("Da luu bang Diem vao file thanh cong!");
+            }
+            canTaiLaiDuLieu = true;
+        };
+        auto xuLyNhapDiemChon = [&]() {
+            if (!isEditMode) return;
+            if (total == 0) {
+                popupCanhBao("Danh sach hien tai dang trong!", false);
+            } else {
+                string maSVTarget = displaySV[selectedIdx].MASV;
+                string tenSVTarget = displaySV[selectedIdx].HO + " " + displaySV[selectedIdx].TEN;
+                string strDiem = "";
+                if (popupNhapMa("--- DIEM CHO " + tenSVTarget + " ---", "Nhap Diem (0.0 - 10.0): ", strDiem, NHAP_SO_THUC, 4)) {
+                    veToanBoBang();
+                    try {
+                        float d = stof(strDiem);
+                        if (kiemTraDiemHopLe(d)) {
+                            SinhVienDiemLTC oldSV = displaySV[selectedIdx];
+                            capNhatDiemSinhVien(dsltc, dsltc.nodes[indexLTC]->MALOPTC, maSVTarget, d);
+                            SinhVienDiemLTC newSV = oldSV; newSV.DIEM = d;
+                            if (oldSV.DIEM != newSV.DIEM) {
+                                undoStack.pushEdit(oldSV, newSV);
+                            }
+                            if (selectedIdx < total - 1) {
+                                selectedIdx++;
+                                if (selectedIdx >= firstVisible + limit) firstVisible = selectedIdx - limit + 1;
+                            }
+                        } else {
+                            popupCanhBao("Loi: Diem phai tu 0.0 den 10.0!", false);
+                        }
+                    } catch(...) {
+                        popupCanhBao("Loi: Vui long nhap dung dinh dang so!", false);
+                    }
+                }
+            }
+            canTaiLaiDuLieu = true;
+        };
         while (!canTaiLaiDuLieu) {
             char c = _getch();
             if (c == -32 || c == 0) {
@@ -3892,7 +4472,7 @@ inline void quanLyBangDiemLTC(DS_LTC &dsltc, DS_LOP &dslop, treeMH dsmh, bool ba
                     }
                 }
                 else if (c == KEY_F4) {
-                    searchField = (searchField + 1) % 5;
+                    searchField = (searchField + 1) % 4;
                     selectedIdx = 0; firstVisible = 0;
                     canTaiLaiDuLieu = true;
                 }
@@ -3917,42 +4497,40 @@ inline void quanLyBangDiemLTC(DS_LTC &dsltc, DS_LOP &dslop, treeMH dsmh, bool ba
                     }
                     canTaiLaiDuLieu = true;
                 }
-                else if (c == KEY_F2) {
-                    if (isEditMode) {
-                        ghiFileLTC(dsltc);
-                        popupThongBaoThanhCong("Da luu bang Diem vao file thanh cong!");
-                    }
-                    canTaiLaiDuLieu = true;
+                else if (c == KEY_F2) { // F2: Save
+                    xuLyLuuDiem();
                 }
                 else if (c == KEY_F3) {
-                    if (isEditMode) {
-                        if (total == 0) {
-                            popupCanhBao("Danh sach hien tai dang trong!", false);
-                        } else {
-                            string maSVTarget = displaySV[selectedIdx].MASV;
-                            string tenSVTarget = displaySV[selectedIdx].HO + " " + displaySV[selectedIdx].TEN;
-                            string strDiem = "";
-                            if (popupNhapMa("--- DIEM CHO " + tenSVTarget + " ---", "Nhap Diem (0.0 - 10.0): ", strDiem, NHAP_SO_THUC, 4)) {
-                                try {
-                                    float d = stof(strDiem);
-                                    if (kiemTraDiemHopLe(d)) {
-                                        capNhatDiemSinhVien(dsltc, dsltc.nodes[indexLTC]->MALOPTC, maSVTarget, d);
-                                        if (selectedIdx < total - 1) {
-                                            selectedIdx++;
-                                            if (selectedIdx >= firstVisible + limit) firstVisible = selectedIdx - limit + 1;
-                                        }
-                                    } else {
-                                        popupCanhBao("Loi: Diem phai tu 0.0 den 10.0!", false);
-                                    }
-                                } catch(...) {
-                                    popupCanhBao("Loi: Vui long nhap dung dinh dang so!", false);
-                                }
-                            }
+                    xuLyNhapDiemChon();
+                }
+                else if (c == KEY_DEL) {
+                    if (isEditMode && total > 0) {
+                        if (displaySV[selectedIdx].DIEM < 0) {
+                            popupCanhBao("Sinh vien nay chua co diem de xoa!", false);
+                        } else if (popupCanhBao("Xoa diem cua SV " + displaySV[selectedIdx].MASV + " ?", true)) {
+                            SinhVienDiemLTC oldSV = displaySV[selectedIdx];
+                            capNhatDiemSinhVien(dsltc, dsltc.nodes[indexLTC]->MALOPTC, displaySV[selectedIdx].MASV, -1);
+                            SinhVienDiemLTC newSV = oldSV; newSV.DIEM = -1;
+                            undoStack.pushEdit(oldSV, newSV);
                         }
                     }
                     canTaiLaiDuLieu = true;
                 }
-            } 
+            }
+            else if (c == 19) { // Ctrl+S: Save
+                xuLyLuuDiem();
+            }
+            else if (c == 26) { // Ctrl+Z: Undo
+                if (isEditMode) {
+                    string msg;
+                    if (thucHienUndoNhapDiem(dsltc, dsltc.nodes[indexLTC]->MALOPTC, undoStack, msg)) {
+                        popupThongBaoThanhCong(msg);
+                    } else {
+                        popupCanhBao(msg, false);
+                    }
+                }
+                canTaiLaiDuLieu = true;
+            }
             else if (c == 8) { // Backspace
                 if (!searchQuery.empty()) {
                     searchQuery.pop_back();
@@ -3961,32 +4539,7 @@ inline void quanLyBangDiemLTC(DS_LTC &dsltc, DS_LOP &dslop, treeMH dsmh, bool ba
                 }
             }
             else if (c == KEY_ENTER) {
-                if (isEditMode) {
-                    if (total == 0) {
-                        popupCanhBao("Danh sach hien tai dang trong!", false);
-                    } else {
-                        string maSVTarget = displaySV[selectedIdx].MASV;
-                        string tenSVTarget = displaySV[selectedIdx].HO + " " + displaySV[selectedIdx].TEN;
-                        string strDiem = "";
-                        if (popupNhapMa("--- DIEM CHO " + tenSVTarget + " ---", "Nhap Diem (0.0 - 10.0): ", strDiem, NHAP_SO_THUC, 4)) {
-                            try {
-                                float d = stof(strDiem);
-                                if (kiemTraDiemHopLe(d)) {
-                                    capNhatDiemSinhVien(dsltc, dsltc.nodes[indexLTC]->MALOPTC, maSVTarget, d);
-                                    if (selectedIdx < total - 1) {
-                                        selectedIdx++;
-                                        if (selectedIdx >= firstVisible + limit) firstVisible = selectedIdx - limit + 1;
-                                    }
-                                } else {
-                                    popupCanhBao("Loi: Diem phai tu 0.0 den 10.0!", false);
-                                }
-                            } catch(...) {
-                                popupCanhBao("Loi: Vui long nhap dung dinh dang so!", false);
-                            }
-                        }
-                    }
-                    canTaiLaiDuLieu = true;
-                }
+                xuLyNhapDiemChon();
             }
             else if (c == KEY_ESC) {
                 if (!searchQuery.empty()) {
@@ -4205,23 +4758,25 @@ inline void inDanhSachSVDangKyLTCToanDien(DS_LTC &dsltc, DS_LOP &dslop, treeMH d
              << string(24, (char)196) << char(193) << string(12, (char)196) << char(193) << string(18, (char)196) << char(217);
         SetColorAndBG(7, 0);
         
-        // Dòng 1: Navigation Badges
+        // Dòng 1: Navigation Badges (Compact)
         gotoxy(x, toaDoY + 2); 
-        SetBGColor(15); SetColor(0); cout << " [ESC] Exit "; SetBGColor(0); cout << " ";
-        SetBGColor(15); SetColor(0); cout << " [F4] Filter "; SetBGColor(0); cout << " ";
-        SetBGColor(15); SetColor(0); cout << " [F5] Sort "; SetBGColor(0);
-        SetColor(7);
+        inBadge("[ESC] Exit"); cout << " ";
+        inBadge("[F4] Filter By"); cout << " ";
+        inBadge("[F5] Sort By");
         cout << string(30, ' ');
 
+        // Khoảng trống tách biệt trước thanh trạng thái
+        gotoxy(x, toaDoY + 3); cout << string(80, ' ');
+
         // Dòng 2: Action Details & Row Info
-        gotoxy(x, toaDoY + 3);
+        gotoxy(x, toaDoY + 4);
         SetColor(14); 
         cout << "[Up/Down]: Select Row   |   [Type to Search]   |   [Backspace]: Erase   |   Row: " 
              << (total == 0 ? 0 : selectedIdx + 1) << "/" << total << "                     "; 
         SetColor(7);
 
         auto capNhatRowInfo = [&]() {
-            gotoxy(x + 81, toaDoY + 3);
+            gotoxy(x + 81, toaDoY + 4);
             SetColor(14);
             cout << padRight(to_string(total == 0 ? 0 : selectedIdx + 1) + "/" + to_string(total), 10);
             SetColor(7);
@@ -4367,8 +4922,16 @@ inline void inDiemTBKhoaHocLopToanDien(DS_LOP &dslop, DS_LTC &dsltc, treeMH dsmh
             quickSort(allTB, 0, totalRaw - 1, [sortMode](const SinhVienDiemTBKhoaHoc &a, const SinhVienDiemTBKhoaHoc &b) {
                 switch (sortMode) {
                     case 1: return a.MASV < b.MASV;
-                    case 2: return a.DIEMTB > b.DIEMTB;
-                    case 3: return a.DIEMTB < b.DIEMTB;
+                    case 2: {
+                        float g1 = (a.TONGTC > 0) ? a.DIEMTB : -1.0f;
+                        float g2 = (b.TONGTC > 0) ? b.DIEMTB : -1.0f;
+                        return g1 > g2;
+                    }
+                    case 3: {
+                        float g1 = (a.TONGTC > 0) ? a.DIEMTB : 100.0f;
+                        float g2 = (b.TONGTC > 0) ? b.DIEMTB : 100.0f;
+                        return g1 < g2;
+                    }
                     case 0:
                     default:
                         if (a.TEN != b.TEN) return a.TEN < b.TEN;
@@ -4391,8 +4954,11 @@ inline void inDiemTBKhoaHocLopToanDien(DS_LOP &dslop, DS_LTC &dsltc, treeMH dsmh
             }
             string sMASV = sv.MASV; for (char &ch : sMASV) ch = tolower(static_cast<unsigned char>(ch));
             string sName = sv.HO + " " + sv.TEN; for (char &ch : sName) ch = tolower(static_cast<unsigned char>(ch));
-            char bufScore[16]; snprintf(bufScore, sizeof(bufScore), "%.2f", sv.DIEMTB);
-            string sGPA = bufScore;
+            string sGPA = "---";
+            if (sv.TONGTC > 0) {
+                char bufScore[16]; snprintf(bufScore, sizeof(bufScore), "%.2f", sv.DIEMTB);
+                sGPA = bufScore;
+            }
 
             bool match = false;
             switch (searchField) {
@@ -4476,15 +5042,19 @@ inline void inDiemTBKhoaHocLopToanDien(DS_LOP &dslop, DS_LTC &dsltc, treeMH dsmh
                 SetColorAndBG(9, 0); cout << char(179);
                 SetColorAndBG(textCol, bgCol); cout << " " << padRight(displayTB[i].TEN, 11);
 
-                char bufTB[16];
-                snprintf(bufTB, sizeof(bufTB), "%.2f", displayTB[i].DIEMTB);
+                string strTB = "---";
+                if (displayTB[i].TONGTC > 0) {
+                    char bufTB[16];
+                    snprintf(bufTB, sizeof(bufTB), "%.2f", displayTB[i].DIEMTB);
+                    strTB = bufTB;
+                }
                 SetColorAndBG(9, 0); cout << char(179);
                 if (!isSel) {
-                    SetColorAndBG(layMauDiem(displayTB[i].DIEMTB), 0);
+                    SetColorAndBG(layMauDiem(displayTB[i].TONGTC > 0 ? displayTB[i].DIEMTB : -1.0f), 0);
                 } else {
                     SetColorAndBG(0, 14);
                 }
-                cout << padCenter(bufTB, 12);
+                cout << padCenter(strTB, 12);
 
                 SetColorAndBG(9, 0); cout << char(179);
                 SetColorAndBG(7, 0);
@@ -4512,24 +5082,26 @@ inline void inDiemTBKhoaHocLopToanDien(DS_LOP &dslop, DS_LTC &dsltc, treeMH dsmh
              << string(24, (char)196) << char(193) << string(12, (char)196) << char(193) << string(12, (char)196) << char(217);
         SetColorAndBG(7, 0);
         
-        // Dòng 1: Navigation Badges
+        // Dòng 1: Navigation Badges (Compact)
         gotoxy(x, toaDoY + 2); 
-        SetBGColor(15); SetColor(0); cout << " [ESC] Exit "; SetBGColor(0); cout << " ";
-        SetBGColor(15); SetColor(0); cout << " [F4] Filter "; SetBGColor(0); cout << " ";
-        SetBGColor(15); SetColor(0); cout << " [F5] Sort "; SetBGColor(0); cout << " ";
-        SetBGColor(15); SetColor(0); cout << " [F7] Grade Chart "; SetBGColor(0);
-        SetColor(7);
+        inBadge("[ESC] Exit"); cout << " ";
+        inBadge("[F4] Filter By"); cout << " ";
+        inBadge("[F5] Sort By"); cout << " ";
+        inBadge("[F7] Grade Chart");
         cout << string(20, ' ');
         
+        // Khoảng trống tách biệt trước thanh trạng thái
+        gotoxy(x, toaDoY + 3); cout << string(80, ' ');
+
         // Dòng 2: Action Details & Row Info
-        gotoxy(x, toaDoY + 3);
+        gotoxy(x, toaDoY + 4);
         SetColor(14); 
         cout << "[Up/Down]: Select Row   |   [Type to Search]   |   [Backspace]: Erase   |   Row: " 
              << (total == 0 ? 0 : selectedIdx + 1) << "/" << total << "                     "; 
         SetColor(7);
 
         auto capNhatRowInfo = [&]() {
-            gotoxy(x + 81, toaDoY + 3);
+            gotoxy(x + 81, toaDoY + 4);
             SetColor(14);
             cout << padRight(to_string(total == 0 ? 0 : selectedIdx + 1) + "/" + to_string(total), 10);
             SetColor(7);
@@ -4606,7 +5178,9 @@ inline void inDiemTBKhoaHocLopToanDien(DS_LOP &dslop, DS_LTC &dsltc, treeMH dsmh
                         popupCanhBao("Lop chua co sinh vien de ve bieu do!", false);
                     } else {
                         float* grades = (totalRaw > 0) ? new float[totalRaw] : nullptr;
-                        for (int k = 0; k < totalRaw; k++) grades[k] = allTB[k].DIEMTB;
+                        for (int k = 0; k < totalRaw; k++) {
+                            grades[k] = (allTB[k].TONGTC > 0) ? allTB[k].DIEMTB : -1.0f;
+                        }
                         string title = "CLASS GPA DISTRIBUTION - LOP: " + maLop;
                         popupBieuDoPhanPhoiDiem(title, grades, totalRaw);
                         delete[] grades;
@@ -4655,8 +5229,7 @@ inline void inBangDiemTongKetToanDien(DS_LOP &dslop, DS_LTC &dsltc, treeMH dsmh)
         return;
     }
 
-    int totalSV = 0;
-    for (PTRSV p = dslop.nodes[indexLop].dssv; p != NULL; p = p->next) totalSV++;
+    int totalSV = dslop.nodes[indexLop].soSV;
     if (totalSV == 0) {
         popupCanhBao("Lop " + maLop + " chua co sinh vien!", false);
         return;
@@ -4672,19 +5245,11 @@ inline void inBangDiemTongKetToanDien(DS_LOP &dslop, DS_LTC &dsltc, treeMH dsmh)
     int mhIdxCounter = 0;
     doMonHocVaoMang(dsmh, arrMH, mhIdxCounter);
 
-    // Lọc ra các môn học mà sinh viên trong lớp này THỰC SỰ ĐÃ CÓ ĐIỂM
+    // Lọc ra các môn học có ít nhất 1 sinh viên trong lớp này tham gia (đăng ký hợp lệ)
     Monhoc* arrMHCoDiem = new Monhoc[totalMH];
     int soLuongMHCoDiem = 0;
     for (int m = 0; m < totalMH; m++) {
-        bool coDiem = false;
-        for (PTRSV p = dslop.nodes[indexLop].dssv; p != NULL; p = p->next) {
-            float diem = layDiemMonHoc(p->sv.MASV, arrMH[m].MAMH, dsltc);
-            if (diem >= 0) {
-                coDiem = true;
-                break;
-            }
-        }
-        if (coDiem) {
+        if (lopCoSinhVienThamGiaMon(dslop.nodes[indexLop], arrMH[m].MAMH, dsltc)) {
             arrMHCoDiem[soLuongMHCoDiem++] = arrMH[m];
         }
     }
@@ -4693,7 +5258,7 @@ inline void inBangDiemTongKetToanDien(DS_LOP &dslop, DS_LTC &dsltc, treeMH dsmh)
     totalMH = soLuongMHCoDiem;
 
     if (totalMH == 0) {
-        popupCanhBao("Lop " + maLop + " chua co sinh vien nao co diem bat ky mon hoc nao!", false);
+        popupCanhBao("Lop " + maLop + " chua co sinh vien nao tham gia mon hoc nao!", false);
         delete[] arrMH;
         return;
     }
@@ -4839,7 +5404,7 @@ inline void inBangDiemTongKetToanDien(DS_LOP &dslop, DS_LTC &dsltc, treeMH dsmh)
         for (int k = 0; k < limitMH; k++) {
             int mhIdx = startMH + k;
             cout << char(179);
-            if (mhIdx < endMH) cout << padCenter(arrMH[mhIdx].TENMH, 12);
+            if (mhIdx < endMH) cout << padCenter(arrMH[mhIdx].MAMH, 12);
             else cout << string(12, ' ');
         }
         cout << char(179);
@@ -4914,24 +5479,26 @@ inline void inBangDiemTongKetToanDien(DS_LOP &dslop, DS_LTC &dsltc, treeMH dsmh)
         }
         SetColorAndBG(7, 0);
         
-        // Dòng 1: Navigation Badges
+        // Dòng 1: Navigation Badges (Compact)
         gotoxy(x, toaDoY + 2); 
-        SetBGColor(15); SetColor(0); cout << " [ESC] Exit "; SetBGColor(0); cout << " ";
-        SetBGColor(15); SetColor(0); cout << " [Left/Right] Switch Subject "; SetBGColor(0); cout << " ";
-        SetBGColor(15); SetColor(0); cout << " [F4] Filter "; SetBGColor(0); cout << " ";
-        SetBGColor(15); SetColor(0); cout << " [F5] Sort "; SetBGColor(0);
-        SetColor(7);
+        inBadge("[ESC] Exit"); cout << " ";
+        inBadge("[Left/Right] Switch Subject"); cout << " ";
+        inBadge("[F4] Filter By"); cout << " ";
+        inBadge("[F5] Sort By");
         cout << string(20, ' ');
 
+        // Khoảng trống tách biệt trước thanh trạng thái
+        gotoxy(x, toaDoY + 3); cout << string(90, ' ');
+
         // Dòng 2: Action Details & Row Info
-        gotoxy(x, toaDoY + 3);
+        gotoxy(x, toaDoY + 4);
         SetColor(14); 
         cout << "[Up/Down]: Select Student   |   [Type to Search]   |   [Backspace]: Erase   |   Row: " 
              << (total == 0 ? 0 : selectedIdxSV + 1) << "/" << total << "                     "; 
         SetColor(7);
 
         auto capNhatRowInfo = [&]() {
-            gotoxy(x + 85, toaDoY + 3);
+            gotoxy(x + 85, toaDoY + 4);
             SetColor(14);
             cout << padRight(to_string(total == 0 ? 0 : selectedIdxSV + 1) + "/" + to_string(total), 10);
             SetColor(7);
@@ -5131,16 +5698,12 @@ inline void layThongKeTongQuan(treeMH dsmh, const DS_LOP &dslop, const DS_LTC &d
     soLop = dslop.n;
     soSV = 0;
     for (int i = 0; i < dslop.n; i++) {
-        PTRSV p = dslop.nodes[i].dssv;
-        while (p != NULL) {
-            soSV++;
-            p = p->next;
-        }
+        soSV += dslop.nodes[i].soSV;
     }
     soLTC = dsltc.n;
     soLTCMo = 0;
     for (int i = 0; i < dsltc.n; i++) {
-        if (dsltc.nodes[i] != NULL && !dsltc.nodes[i]->HUYLOP) {
+        if (ltcDangMoDangKy(dsltc.nodes[i])) {
             soLTCMo++;
         }
     }
@@ -5314,7 +5877,7 @@ inline void xuLyMenu(treeMH &dsmh, DS_LOP &dslop, DS_LTC &dsltc) {
                 quanLyLopTinChiToanDien(dsltc, dsmh);
             }
             else if (mainIndex == 3) {
-                quanLyDangKyToanDien(dsltc, dslop);
+                quanLyDangKyToanDien(dsltc, dslop, dsmh);
             }
             else if (mainIndex == 4) {
                 if (subIndex == 0) nhapDiemToanDien(dsltc, dslop, dsmh);
